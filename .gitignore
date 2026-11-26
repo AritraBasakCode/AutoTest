@@ -1,5 +1,7 @@
 node_modules/
 dist/
+build/
+release/
 .venv/
 .venv314/
 .venv-autotest/
@@ -9,3 +11,8 @@ __pycache__/
 .env
 .pytest_cache/
 backend/.data/
+/release/
+/release-security/
+/release-share/
+/release-team/
+/release-updated/

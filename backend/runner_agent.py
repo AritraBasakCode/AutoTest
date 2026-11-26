@@ -1,0 +1,374 @@
+"""Cross-platform AutoTest local runner for hosted workspaces.
+
+Run with: python -m backend.runner_agent connect --server URL --code CODE
+         python -m backend.runner_agent add PATH
+         python -m backend.runner_agent run
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+def config_path() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif platform.system() == "Darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "AutoTestAI" / "runner.json"
+
+
+def load_config() -> dict[str, str]:
+    path = config_path()
+    if not path.is_file():
+        raise SystemExit("This runner is not connected yet. Run the connect command first.")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Could not read runner settings: {exc}") from exc
+    return value
+
+
+def save_config(value: dict[str, str]) -> None:
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def api_request(server: str, path: str, token: str | None = None, payload: Any = None) -> Any:
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    method = "GET" if body is None else "PUT" if path.endswith("/progress") else "POST"
+    request = urllib.request.Request(server.rstrip("/") + "/api" + path, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read(2_000_000)
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(16_000).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Workspace API returned HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Could not reach the AutoTest workspace: {exc.reason}") from exc
+
+
+def add_project(path: str, name: str | None = None, frontend: str | None = None, backend: str | None = None, frontend_url: str | None = None, backend_url: str | None = None) -> None:
+    from backend.app.main import analyze_project, inspect_project
+
+    config = load_config()
+    frontend_root = Path(frontend).expanduser().resolve() if frontend else None
+    backend_root = Path(backend).expanduser().resolve() if backend else None
+    root = Path(path).expanduser().resolve() if path else (frontend_root or backend_root)
+    if root is None:
+        raise SystemExit("Provide a project folder, --frontend folder, or --backend folder.")
+    for codebase_root in (root, frontend_root, backend_root):
+        if codebase_root and not codebase_root.is_dir():
+            raise SystemExit(f"Project folder does not exist: {codebase_root}")
+    manager, scripts = inspect_project(root)
+    analyses = {key: analyze_project(value) for key, value in (("frontend", frontend_root), ("backend", backend_root)) if value}
+    analysis = analyze_project(root)
+    if analyses:
+        analysis["codebases"] = analyses
+        for key in ("source_file_count", "unit_test_file_count", "e2e_test_file_count"):
+            analysis[key] = sum(int(item.get(key, 0)) for item in analyses.values())
+        analysis["missing_unit_script"] = any(bool(item.get("missing_unit_script")) for item in analyses.values())
+        analysis["missing_e2e_script"] = bool(analyses.get("frontend", {}).get("missing_e2e_script", True))
+    payload = {
+        "name": name or root.name,
+        "root": str(root),
+        "manager": manager,
+        "scripts": scripts,
+        "analysis": analysis,
+        "frontend_root": str(frontend_root) if frontend_root else None,
+        "backend_root": str(backend_root) if backend_root else None,
+        "frontend_url": frontend_url,
+        "backend_url": backend_url,
+    }
+    result = api_request(config["server"], "/runner/projects", config["token"], payload)
+    print(f"Connected {result['name']} ({result['manager']}) to your workspace.")
+
+
+def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
+    from backend.app import main as core
+
+    root = Path(job.get("backend_root") if job.get("codebase") == "backend" and job.get("backend_root") else job.get("frontend_root") if job.get("codebase") == "frontend" and job.get("frontend_root") else job["root"])
+    if not root.is_dir():
+        raise RuntimeError(f"The project folder is no longer available on this computer: {root}")
+    project = {
+        "root": str(root),
+        "frontend_root": job.get("frontend_root"),
+        "backend_root": job.get("backend_root"),
+        "frontend_url": job.get("frontend_url"),
+        "backend_url": job.get("backend_url"),
+        "source_type": job.get("source_type", "local"),
+    }
+    manager, scripts = core.inspect_project(root)
+    project["manager"] = manager
+    project["scripts_json"] = json.dumps(scripts)
+    if job["kind"] == "security":
+        core.AI_CONFIGS["security"]["api_key"] = "server-proxy"
+    command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False)
+    print(f"Running {label}", flush=True)
+    environment = {**os.environ}
+    if job.get("frontend_url"):
+        environment.update({"FRONTEND_URL": job["frontend_url"], "BASE_URL": job["frontend_url"]})
+    if job.get("backend_url"):
+        environment.update({"BACKEND_URL": job["backend_url"], "API_URL": job["backend_url"]})
+    if job["kind"] == "security":
+        # This proxy credential authorizes the current scan only; the shared
+        # Gemini key remains on the AutoTest server.
+        proxy_token = job.get("strix_proxy_token")
+        if not proxy_token:
+            raise RuntimeError("The workspace did not issue a security-model proxy token.")
+        environment.update({
+            "STRIX_LLM": f"openai/{os.environ.get('AUTOTEST_STRIX_PROXY_MODEL', 'gemini-team-proxy')}",
+            "LLM_API_KEY": proxy_token,
+            "LLM_API_BASE": config["server"].rstrip("/") + "/api/strix/v1",
+        })
+    package_file = run_root / "package.json"
+    if package_file.is_file():
+        package = json.loads(package_file.read_text(encoding="utf-8"))
+        missing = core.missing_project_dependencies(run_root, package)
+        if missing:
+            setup = subprocess.run(core.package_install_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
+            print(setup.stdout or "", end="", flush=True)
+            print(setup.stderr or "", end="", flush=True)
+            if setup.returncode:
+                raise RuntimeError(f"Dependency installation failed with exit code {setup.returncode}.")
+    if job["kind"] == "e2e" and package_file.is_file():
+        package = json.loads(package_file.read_text(encoding="utf-8"))
+        dependencies = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+        if "@playwright/test" not in dependencies and "playwright" not in dependencies:
+            setup = subprocess.run(core.playwright_add_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
+            print(setup.stdout or "", end="", flush=True)
+            print(setup.stderr or "", end="", flush=True)
+            if setup.returncode:
+                raise RuntimeError(f"Playwright setup failed with exit code {setup.returncode}.")
+        browser = subprocess.run(core.playwright_browser_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
+        print(browser.stdout or "", end="", flush=True)
+        print(browser.stderr or "", end="", flush=True)
+        if browser.returncode:
+            raise RuntimeError(f"Playwright browser setup failed with exit code {browser.returncode}.")
+    process = subprocess.Popen(command, cwd=str(run_root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, text=True, encoding="utf-8", errors="replace", bufsize=1)
+    output_parts: list[str] = []
+    last_push = time.monotonic()
+    assert process.stdout is not None
+    for line in process.stdout:
+        print(line, end="", flush=True)
+        output_parts.append(line)
+        output = "".join(output_parts)[-1_500_000:]
+        if time.monotonic() - last_push >= 0.75:
+            api_request(config["server"], f"/runner/runs/{job['id']}/progress", config["token"], {"output": output})
+            last_push = time.monotonic()
+    exit_code = process.wait()
+    output = "".join(output_parts)[-1_500_000:]
+    api_request(config["server"], f"/runner/runs/{job['id']}/complete", config["token"], {
+        "status": "passed" if exit_code == 0 else "failed",
+        "exit_code": exit_code,
+        "output": output,
+        "error": None if exit_code == 0 else f"Test command exited with code {exit_code}.",
+    })
+
+
+def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
+    from backend.app import main as core
+
+    project = {key: task.get(key) for key in ("root", "frontend_root", "backend_root", "frontend_url", "backend_url")}
+    task_type = task["task_type"]
+    payload = task.get("payload") or {}
+    result: dict[str, Any]
+    try:
+        if task_type == "setup-tests":
+            roots = core.project_codebase_roots(project)
+            results = {name: core.setup_codebase_test_scripts(root, allow_e2e=name in {"frontend", "single"}) for name, root in roots.items()}
+            primary = Path(project["root"])
+            manager, scripts = core.inspect_project(primary)
+            analysis = core.analyze_project(primary)
+            if len(results) > 1:
+                analyses = {name: item["analysis"] for name, item in results.items()}
+                analysis["codebases"] = analyses
+                for key in ("source_file_count", "unit_test_file_count", "e2e_test_file_count"):
+                    analysis[key] = sum(int(item.get(key, 0)) for item in analyses.values())
+                analysis["unit_test_files"] = [f"{name}/{path}" for name, item in analyses.items() for path in item["unit_test_files"]]
+                analysis["e2e_test_files"] = [f"{name}/{path}" for name, item in analyses.items() for path in item["e2e_test_files"]]
+                analysis["missing_unit_script"] = any(bool(item["missing_unit_script"]) for item in analyses.values())
+                analysis["missing_e2e_script"] = bool(analyses.get("frontend", {}).get("missing_e2e_script", True))
+            result = {
+                "analysis": analysis,
+                "codebases": {name: item["analysis"] for name, item in results.items()},
+                "added_scripts": {name: item["added_scripts"] for name, item in results.items()},
+                "helper_created": any(bool(item["helper_created"]) for item in results.values()),
+                "unit_tests_found": sum(int(item["unit_tests_found"]) for item in results.values()),
+                "e2e_tests_found": sum(int(item["e2e_tests_found"]) for item in results.values()),
+                "e2e_setup_required": any(bool(item["e2e_setup_required"]) for item in results.values()),
+                "manager": manager,
+                "scripts": scripts,
+            }
+        elif task_type == "read-unit-context":
+            codebase = str(payload.get("codebase", "single"))
+            root = core.selected_codebase_root(project, codebase)
+            relative = str(payload.get("source_file", ""))
+            source = core.project_file(root, relative)
+            if source.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(source.name):
+                raise ValueError("Choose a supported source file, not an existing test file.")
+            source_text = source.read_text(encoding="utf-8", errors="ignore")
+            if len(source_text) > 12000:
+                raise ValueError("That file is too large for a low-cost draft (limit 12,000 characters).")
+            swift = source.suffix.lower() == ".swift"
+            package_file = root / "package.json"
+            package = json.loads(package_file.read_text(encoding="utf-8")) if package_file.is_file() else {}
+            analysis = core.analyze_project(root)
+            tests_dir = root / "Tests" if swift else root / "src" / "tests"
+            examples = []
+            for test_relative in analysis["unit_test_files"][:2]:
+                test_path = core.project_file(root, str(test_relative))
+                if test_path.is_file() and test_path.suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".swift"}:
+                    examples.append({"path": str(test_relative), "content": test_path.read_text(encoding="utf-8", errors="ignore")[:1200]})
+            configs = []
+            if not swift:
+                for pattern in ("jest.config.*", "vitest.config.*"):
+                    files = list(root.glob(pattern))
+                    if files:
+                        configs.append({"path": files[0].name, "content": files[0].read_text(encoding="utf-8", errors="ignore")[:1000]})
+                        break
+            manifest = (root / "Package.swift").read_text(encoding="utf-8", errors="ignore")[:5000] if swift else ""
+            occupied = list(analysis["unit_test_files"]) + [item.relative_to(root).as_posix() for item in (tests_dir.rglob("*") if tests_dir.is_dir() else []) if item.is_file()]
+            result = {"codebase": codebase, "source_file": relative, "source_text": source_text, "swift": swift, "package": package, "analysis": analysis, "examples": examples, "configs": configs, "manifest": manifest, "occupied_test_files": occupied}
+        elif task_type == "read-e2e-context":
+            root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
+            package_file = root / "package.json"
+            package_text = package_file.read_text(encoding="utf-8")[:12000]
+            contexts = []
+            preferred = {"app", "page", "router", "routes", "navigation", "index"}
+            for current, directories, filenames in os.walk(root, followlinks=False):
+                directories[:] = [name for name in directories if name not in core.IGNORED_DIRECTORIES and not name.startswith(".")]
+                for filename in filenames:
+                    path = Path(current) / filename
+                    if path.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(filename):
+                        continue
+                    rel = path.relative_to(root)
+                    if not ({part.lower() for part in rel.parts[:-1]} & {"pages", "app", "routes", "views", "screens"} or path.stem.lower() in preferred):
+                        continue
+                    contexts.append(f"\n--- {rel.as_posix()} ---\n" + path.read_text(encoding="utf-8", errors="ignore")[:3500])
+                    if len(contexts) >= 6 or sum(map(len, contexts)) >= 18000:
+                        break
+                if len(contexts) >= 6 or sum(map(len, contexts)) >= 18000:
+                    break
+            result = {"package_text": package_text, "context": "".join(contexts), "occupied": [p.name for p in (root / "tests" / "e2e").glob("*.spec.ts")] if (root / "tests" / "e2e").is_dir() else []}
+        elif task_type == "write-generated-test":
+            codebase = "frontend" if str(payload.get("file_path", "")).startswith("tests/e2e/") else str(payload.get("codebase", "single"))
+            root = core.selected_codebase_root(project, codebase)
+            target = core.project_file(root, str(payload.get("file_path", "")))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                raise FileExistsError("That test file already exists. Generate again to choose another name.")
+            target.write_text(str(payload.get("content", "")), encoding="utf-8")
+            result = {"file_path": str(payload["file_path"]), "status": "saved"}
+        else:
+            raise ValueError(f"Unsupported runner task: {task_type}")
+        api_request(config["server"], f"/runner/tasks/{task['id']}/complete", config["token"], {"result": result})
+    except Exception as exc:
+        api_request(config["server"], f"/runner/tasks/{task['id']}/fail", config["token"], {"error": str(exc)[:3000]})
+        raise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="autotest-runner", description="Connect this computer to an AutoTest AI workspace.")
+    commands = parser.add_subparsers(dest="action", required=True)
+    connect = commands.add_parser("connect", help="Connect this runner using a short-lived pairing code")
+    connect.add_argument("--server", required=True, help="Workspace API base URL, for example https://api.example.com")
+    connect.add_argument("--code", required=True, help="Pairing code shown in the workspace web app")
+    connect.add_argument("--name", default=platform.node() or "Local runner")
+    add = commands.add_parser("add", help="Register a local project folder with the workspace")
+    add.add_argument("path", nargs="?")
+    add.add_argument("--name")
+    add.add_argument("--frontend", help="Frontend/app repository folder")
+    add.add_argument("--backend", help="Backend repository folder")
+    add.add_argument("--frontend-url", help="Running frontend URL, for E2E tests and authorized security scans")
+    add.add_argument("--backend-url", help="Running backend URL, for tests that need a service endpoint")
+    clone = commands.add_parser("clone", help="Clone a public repository and register it")
+    clone.add_argument("url")
+    clone.add_argument("--name")
+    clone.add_argument("--frontend-url")
+    clone.add_argument("--backend-url")
+    run = commands.add_parser("run", help="Wait for and execute workspace test jobs")
+    run.add_argument("--once", action="store_true", help="Check for one queued job and exit")
+    args = parser.parse_args()
+
+    if args.action == "connect":
+        server = args.server.rstrip("/")
+        result = api_request(server, "/runner/connect", payload={"pairing_code": args.code, "name": args.name})
+        save_config({"server": server, "runner_id": result["runner_id"], "token": result["runner_token"]})
+        print(f"Connected runner '{result['name']}'. Settings are stored at {config_path()}")
+    elif args.action == "add":
+        if args.path and (args.frontend or args.backend):
+            raise SystemExit("Use positional PATH or --frontend/--backend, not both.")
+        add_project(args.path, args.name, args.frontend, args.backend, args.frontend_url, args.backend_url)
+    elif args.action == "clone":
+        from urllib.parse import urlparse
+
+        parsed = urlparse(args.url)
+        if parsed.scheme != "https" or parsed.netloc.lower() not in {"github.com", "www.github.com"}:
+            raise SystemExit("Only public GitHub HTTPS repository URLs are supported by this command.")
+        repo = parsed.path.strip("/").removesuffix(".git")
+        if len(repo.split("/")) != 2 or any(part in {".", ".."} for part in repo.split("/")):
+            raise SystemExit("Use a GitHub URL in the form https://github.com/owner/repository.")
+        destination = config_path().parent / "projects" / repo.replace("/", "__")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.exists():
+            subprocess.run(["git", "clone", "--", args.url, str(destination)], check=True)
+        add_project(str(destination), args.name, frontend_url=args.frontend_url, backend_url=args.backend_url)
+    elif args.action == "run":
+        from backend.app import main as core
+
+        config = load_config()
+        print(f"AutoTest runner connected to {config['server']}", flush=True)
+        while True:
+            try:
+                api_request(config["server"], "/runner/heartbeat", config["token"], {
+                    "os_name": platform.system(),
+                    "architecture": platform.machine(),
+                    "strix_available": bool(__import__("shutil").which("strix")),
+                    "docker_available": core.docker_ready(),
+                })
+                job = api_request(config["server"], "/runner/jobs/next", config["token"])
+                if job:
+                    try:
+                        if job.get("job_type") == "task":
+                            execute_task(config, job)
+                        else:
+                            execute_job(config, job)
+                    except Exception as exc:
+                        message = str(exc)
+                        if job.get("job_type") != "task":
+                            api_request(config["server"], f"/runner/runs/{job['id']}/complete", config["token"], {"status": "failed", "output": message, "error": message})
+                        print(f"{'Task' if job.get('job_type') == 'task' else 'Job'} failed: {message}", file=sys.stderr, flush=True)
+                elif args.once:
+                    return
+                else:
+                    time.sleep(3)
+            except Exception as exc:
+                if args.once:
+                    raise SystemExit(str(exc)) from exc
+                print(f"Runner connection issue: {exc}", file=sys.stderr, flush=True)
+                time.sleep(8)
+
+
+if __name__ == "__main__":
+    main()

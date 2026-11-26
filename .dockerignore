@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.venv314
+.venv-autotest
+node_modules
+dist
+build
+release
+release-*
+backend/.data
+__pycache__
+*.py[cod]
+.env
+.env.*
+!.env.example
+*.docx

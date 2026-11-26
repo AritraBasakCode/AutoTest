@@ -1,0 +1,68 @@
+name: Build local runner
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["runner-v*"]
+    paths:
+      - "backend/runner_*.py"
+      - "backend/app/main.py"
+      - "backend/requirements.txt"
+      - ".github/workflows/build-runner.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: autotest-runner-windows
+            executable: autotest-runner.exe
+          - os: macos-latest
+            artifact: autotest-runner-macos
+            executable: autotest-runner
+          - os: ubuntu-latest
+            artifact: autotest-runner-linux
+            executable: autotest-runner
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies and packager
+        run: python -m pip install -r backend/requirements.txt pyinstaller
+      - name: Package runner
+        run: pyinstaller --noconfirm --clean --onefile --name autotest-runner --paths . --collect-all dotenv --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all psycopg --hidden-import backend.app.main --hidden-import psycopg_c --hidden-import psycopg_binary backend/runner_entry.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.executable }}
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/runner-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: autotest-runner-*
+          path: artifacts
+      - name: Name platform downloads
+        run: |
+          mkdir release-files
+          cp artifacts/autotest-runner-windows/autotest-runner.exe release-files/autotest-runner-windows.exe
+          cp artifacts/autotest-runner-macos/autotest-runner release-files/autotest-runner-macos
+          cp artifacts/autotest-runner-linux/autotest-runner release-files/autotest-runner-linux
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          make_latest: true
+          generate_release_notes: true

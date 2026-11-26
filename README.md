@@ -1,79 +1,64 @@
-# AutoTest AI
+# AutoTest AI for Windows
 
-AutoTest AI is a local-first web app for running existing JavaScript/TypeScript unit and E2E scripts, viewing their output, and starting an authorized Strix security assessment against a registered codebase.
+AutoTest AI is a Windows desktop app for organizing local projects, analyzing JavaScript/TypeScript, React Native, Swift Package, and Xcode source trees, drafting unit tests with Nemotron via OpenRouter, running project unit scripts and Playwright browser E2E suites, performing scoped Strix security assessments, and viewing run history. Nemotron is also used for plain-language failure explanations. It uses a bundled local Python API; you do not open a browser or start a separate backend terminal.
 
-## Stack
+## What stays on each machine
 
-- **Web app:** React + TypeScript + Vite
-- **API:** FastAPI (Python)
-- **Run history:** SQLite by default; PostgreSQL supported through `AUTOTEST_DATABASE_URL`
-- **Unit/E2E:** the selected project's own npm, pnpm, Yarn, or Bun scripts (commonly Vitest/Jest and Playwright)
-- **Pentesting:** Strix CLI, running its scan sandbox through Docker
-- **Optional AI analysis:** Ollama on `127.0.0.1:11434` to explain failed run output
+- Project registration and run history: SQLite in `%APPDATA%\autotest-ai\data\autotest.sqlite3`.
+- GitHub clones: `%APPDATA%\autotest-ai\data\repositories\`.
+- AI provider keys: `%APPDATA%\autotest-ai\.env` (open this folder from **App settings**).
+- Source code for local projects stays in its existing folder. Tests run on that machine as the signed-in Windows user.
 
-The brief recommends PostgreSQL. For zero setup the app uses SQLite at `backend/.data/autotest.sqlite3`; the API also supports PostgreSQL when configured.
+Projects are not shared between teammates. Each person connects their own checkout; use Git to share test files with the team.
 
-## Start the app on Windows
+## Build the Windows installer
 
-Install the frontend packages and start the web app:
+Build on a Windows machine. Install Node.js 20 or newer, Git, and Python 3.11–3.14. Then in PowerShell from the repository folder:
 
 ```powershell
 npm install
-npm run dev
-```
-
-In a second PowerShell window, install and start the API:
-
-```powershell
 py -3.14 -m venv .venv314
 .\.venv314\Scripts\Activate.ps1
-pip install -r backend/requirements.txt
-python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+pip install -r backend/requirements.txt pyinstaller
+npm run desktop:dev
 ```
 
-Use a fresh venv directory for each Python version; do not recreate a Python 3.14 venv over an existing Python 3.12 `.venv`.
-If an older API server is already running, stop it with `Ctrl+C` in that terminal before starting this command, so it does not keep serving requests from the old environment.
-
-Open the Vite address (normally `http://localhost:5173`). The API stays bound to loopback at `http://127.0.0.1:8000`; health is available at `/api/health`.
-
-To use PostgreSQL instead of the default SQLite file, start the included local database and set the connection string before starting Uvicorn:
+This opens the desktop app for development and starts its local API automatically. To create the installer:
 
 ```powershell
-docker compose up -d postgres
-$env:AUTOTEST_DATABASE_URL = 'postgresql://autotest:autotest-local@127.0.0.1:5432/autotest'
-python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+npm run desktop:package
 ```
 
-The compose credentials are for local development only. Keep the database port bound to loopback and change them before any shared deployment.
+The installer appears in `release/`. Share that installer with teammates. They need Node.js and Git installed because AutoTest executes project package scripts and clones GitHub repositories; they do not need Python. Security assessments additionally require Docker Desktop, Strix, and the user Gemini API key.
 
-## Connect and run a project
+For frontend-only iteration, `npm run dev` still serves the Vite page, but the supported user workflow is the Windows desktop app.
 
-1. Select **Connect local project** and enter the absolute path to its folder. It must contain `package.json`.
-2. AutoTest AI detects the package manager from the lockfile and analyzes dependencies, scripts, source files, test files, and Playwright configuration.
-3. If scripts are missing, choose **Analyze & generate scripts**. Existing scripts are preserved. When Vitest/Jest is already installed, AutoTest AI adds the appropriate unit command; when Playwright is already installed, it can add `test:e2e`. Otherwise it adds a guarded Node.js test-runner script for JavaScript tests and reports what setup is still needed.
-4. Unit runs use the first available script from `test:unit`, `unit`, `test`. E2E runs use the first available script from `test:e2e`, `e2e`, `playwright`.
-5. Expand a run to see its command, live output, completion state, and exit code. Runs have a 15-minute default timeout and can be cancelled.
+## Connect and test projects
 
-Script setup does not invent meaningful test assertions. If the analysis finds no test files, add tests (or ask the optional AI assistant to help author them) before a passing run is possible. E2E tests also need a running application, browser installation, environment variables, and test data; AutoTest AI reports when Playwright is missing but does not install packages or start arbitrary project services automatically.
+1. Choose **Connect project**. Add a single folder or use the native folder picker to select separate frontend and backend folders. Supported roots contain `package.json`, `Package.swift`, or an Xcode project/workspace.
+2. AutoTest inspects scripts, dependencies, source files, test files, frameworks, native platform folders, and Playwright configuration for each codebase.
+3. Choose **Analyze & generate scripts** to add missing runner commands where the project already has a supported test framework. It preserves existing scripts and checks/install missing declared npm dependencies on first run.
+4. Unit runs execute the selected codebase's test script. E2E runs execute Playwright from the frontend folder; AutoTest sets up `@playwright/test` and Chromium when needed. Start the app under test yourself and enter its URL in the E2E test generator.
+5. Expand a run to inspect command, output, status, and exit code. Results are stored in local SQLite.
 
-The runner starts the script in the registered project folder under the same operating-system user as the API. Treat a project as trusted before running its scripts: npm lifecycle scripts can execute arbitrary code with that user's permissions.
+Failed runs show detected TypeScript/Jest/Prisma failure categories and source locations alongside raw output. **Export PDF report** saves the selected project's run history, results, detected locations, and captured output as a printable PDF.
 
-To try the full run flow immediately, connect `examples/sample-project`. It has a small Node unit suite and an HTTP end-to-end smoke test and needs no extra npm packages.
+For GitHub, connect a public repository URL. AutoTest shallow-clones it into the local data folder. GitHub private repositories and selecting subfolders inside a monorepo are not supported yet.
 
-## Security assessments
+React Native JavaScript/TypeScript unit tests run through the project's declared script (for example Jest). Swift Package projects can run `swift test` and receive Swift test drafts when the Swift toolchain is installed. Xcode XCTest execution requires macOS/Xcode; AutoTest's Windows build reports this limitation. Xcode projects need an actual XCTest target and shared scheme before they can run native tests. Browser E2E means Playwright browser testing; it does not drive iOS/Android simulators or devices. Nemotron drafts JavaScript/TypeScript and Swift Package unit tests for supported projects; AutoTest checks that a draft contains tests and assertions, then asks you to review and run it. A draft is not marked verified until the project test command passes. E2E app startup and required environment variables remain the project's responsibility.
 
-For the Security card, install Strix, make sure Docker is running, and configure a Strix model provider. Strix supports local model endpoints as well as hosted providers. The security card stays disabled until Strix and Docker are detected. Starting a scan requires a second confirmation naming the registered local codebase. The app invokes Strix in non-interactive quick-scan mode against that path; it does not accept arbitrary URLs in this MVP.
+## AI provider setup
 
-Only scan code and systems you own or have explicit authorization to test. Strix is an autonomous security tool and can execute tools in its Docker sandbox. Review its [official setup and usage docs](https://github.com/usestrix/strix#readme) before enabling scans.
+Unit-test generation and failed-run explanations use the team OpenRouter key with the configured Nemotron model. E2E-test generation and security use the team Gemini key configured on the backend. The app shows whether each backend key is configured, but never reveals the key. For test generation, AutoTest sends only selected source context and compact test settings; failure explanations send a bounded excerpt of the run output. Review provider terms before sending private team code.
 
-## Optional local AI explanations
+Security assessments use Strix in quick mode and require an explicit scope confirmation, Docker Desktop, Strix on PATH, and the user's Gemini API key. AutoTest passes Gemini credentials only to the Strix scan process. The default maximum model spend is $1.00 per scan; set AUTOTEST_STRIX_MAX_BUDGET_USD in the local settings .env file (allowed range: $0.25–$5.00; restart AutoTest for changes to take effect). Strix may stop early once the maximum is reached, so a capped scan can be incomplete. Scans are limited to connected source folders (plus the registered backend URL for React Native) and must only target systems the user owns or is authorized to test. Standard Gemini 3.8 Flash may refuse security-agent requests; Gemini Flash Cyber access is restricted to approved Fairwind partners.
 
-Install and start Ollama, then pull a model supported by your machine. In AutoTest AI, open **AI assistant** and enter the installed model name. On failed runs, choose **Explain with AI**. The app sends the selected run's command and output only to the local Ollama API at `127.0.0.1:11434`; model output is advisory and cannot execute commands or modify files. See Ollama's [local chat API documentation](https://docs.ollama.com/api/chat).
+For a product split into separate Castrova-style repositories (backend, app, website), connect and scan each repository separately unless the app project is registered with multiple local roots. The security spend cap applies to the whole Strix scan, including all targets passed in that scan.
 
-## Current limitations
+## Development notes
 
-- Project discovery currently supports JavaScript/TypeScript `package.json` projects.
-- Automatic script setup currently supports JavaScript/TypeScript `package.json` projects. It may add a helper file and update `package.json`; review these project-file changes.
-- Test case/assertion generation is not yet automatic. E2E setup (application server, browser installation, environment variables, and test data) remains the project's responsibility.
-- Strix is an optional external install; PentAGI is not wired into this MVP.
-- Result records and console output are stored locally. Structured reports, screenshots, videos, coverage ingestion, and GitHub Actions are not included yet.
+- React + TypeScript + Vite render the desktop window.
+- Electron provides native Windows folder selection and starts/stops the local API process.
+- FastAPI analyzes projects, generates scripts, runs suites, and stores history in SQLite.
+- PyInstaller bundles the API into the Windows installer.
+- The API binds to `127.0.0.1` only. There is no hosted frontend, public API, account system, or shared database in the desktop edition.

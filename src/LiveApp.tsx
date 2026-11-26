@@ -1,16 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   Activity, ArrowRight, ArrowUpRight, Bell, Bug, Check, ChevronDown,
   ChevronRight, CircleHelp, Clock3, Command, FileCode2, FlaskConical,
-  FolderGit2, Gauge, LockKeyhole, MoreHorizontal, Play, Plus, Search,
-  Settings2, Shield, Sparkles, TerminalSquare, X, Zap,
+  Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Play, Plus, Search,
+  Settings2, Shield, Sparkles, Sun, Moon, TerminalSquare, X, Zap,
 } from 'lucide-react'
-import { api, type Health, type Project, type ProjectAnalysis, type Run } from './api'
+import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type Run, type Runner } from './api'
+import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn, signOut, supabaseAuthEnabled, type WebSession } from './auth'
 
 type KindFilter = 'all' | Run['kind']
+type Theme = 'light' | 'dark'
+
+function initialTheme(): Theme {
+  try { return localStorage.getItem('autotest-theme') === 'dark' ? 'dark' : 'light' }
+  catch { return 'light' }
+}
 
 function App() {
+  const [theme, setTheme] = useState<Theme>(initialTheme)
+  const [webSession, setWebSession] = useState<WebSession | null>(cachedSession)
+  const [authReady, setAuthReady] = useState(!supabaseAuthEnabled)
+  const [runners, setRunners] = useState<Runner[]>([])
+  const [pairingCode, setPairingCode] = useState('')
+  const [pairingExpiry, setPairingExpiry] = useState('')
+  const [pairingBusy, setPairingBusy] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [runs, setRuns] = useState<Run[]>([])
@@ -18,19 +32,74 @@ function App() {
   const [health, setHealth] = useState<Health | null>(null)
   const [activeNav, setActiveNav] = useState('Overview')
   const [activeKind, setActiveKind] = useState<KindFilter>('all')
+  const [runCodebase, setRunCodebase] = useState<'frontend' | 'backend' | 'single'>('single')
   const [notice, setNotice] = useState('')
   const [projectDialog, setProjectDialog] = useState(false)
   const [securityDialog, setSecurityDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState(false)
-  const [aiModel, setAiModel] = useState(() => window.localStorage.getItem('autotest-ai-model') ?? '')
+  const [settingsDialog, setSettingsDialog] = useState(false)
+  const [geminiConfigured, setGeminiConfigured] = useState(false)
+  const [openRouterConfigured, setOpenRouterConfigured] = useState(false)
+  const [aiConfigs, setAIConfigs] = useState<Record<AIKind, AIProviderSettings>>({
+    unit: { provider: 'openai-compatible', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', base_url: 'https://openrouter.ai/api/v1', configured: false, has_api_key: false },
+    e2e: { provider: 'gemini', model: 'gemini-3.8-flash', base_url: '', configured: false, has_api_key: false },
+    security: { provider: 'gemini', model: 'gemini-3.8-flash', base_url: '', configured: false, has_api_key: false },
+  })
+  const [settingsBusy, setSettingsBusy] = useState(false)
   const [aiAnswer, setAiAnswer] = useState<Record<string, string>>({})
   const [aiBusyRun, setAiBusyRun] = useState('')
   const [projectPath, setProjectPath] = useState('')
+  const [localFrontendUrl, setLocalFrontendUrl] = useState('')
+  const [localBackendUrl, setLocalBackendUrl] = useState('')
+  const [projectSource, setProjectSource] = useState<'local' | 'github'>('local')
+  const [githubUrl, setGithubUrl] = useState('')
+  const [githubFrontendUrl, setGithubFrontendUrl] = useState('')
+  const [githubBackendUrl, setGithubBackendUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [analysisBusy, setAnalysisBusy] = useState(false)
+  const [generationSource, setGenerationSource] = useState('')
+  const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false)
+  const [generatedTest, setGeneratedTest] = useState<GeneratedTest | null>(null)
+  const [generationBusy, setGenerationBusy] = useState(false)
+  const [e2eBaseUrl, setE2eBaseUrl] = useState('')
+  const [e2eUserFlow, setE2eUserFlow] = useState('')
+  const [generatedE2eTest, setGeneratedE2eTest] = useState<GeneratedTest | null>(null)
+  const [e2eGenerationBusy, setE2eGenerationBusy] = useState(false)
   const [expandedRun, setExpandedRun] = useState('')
+  const [reportBusy, setReportBusy] = useState(false)
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme
+    document.documentElement.style.colorScheme = theme
+    try { localStorage.setItem('autotest-theme', theme) } catch { /* Theme remains active for this session. */ }
+  }, [theme])
+
+  useEffect(() => {
+    if (!supabaseAuthEnabled) return
+    getAccessToken().then((token) => {
+      // Invitation and recovery links must stop at the password setup screen;
+      // ordinary saved sessions can enter the workspace directly.
+      if (token && !authLinkFlow()) setWebSession(cachedSession())
+      else setWebSession(null)
+    }).catch((error: Error) => { setWebSession(null); setNotice(error.message) }).finally(() => setAuthReady(true))
+  }, [])
+
+  useEffect(() => {
+    if (supabaseAuthEnabled && !webSession) return
+    const refreshHealth = () => api.health().then(setHealth).catch(() => undefined)
+    void refreshHealth()
+    const timer = window.setInterval(refreshHealth, 5000)
+    return () => window.clearInterval(timer)
+  }, [webSession])
 
   const project = projects.find((item) => item.id === selectedId) ?? null
+  const generationAnalysis = analysis?.codebases?.[runCodebase] ?? analysis
+  const generationSources = generationAnalysis?.source_files ?? []
+  const matchingGenerationSources = useMemo(() => {
+    const query = generationSource.trim().toLowerCase()
+    return query ? generationSources.filter((path) => path.toLowerCase().includes(query)).slice(0, 300) : generationSources
+  }, [generationSource, generationSources])
+  const unitHelperFiles = generationAnalysis?.unit_test_helper_files ?? []
   const loadProjects = useCallback(async () => {
     const result = await api.projects()
     setProjects(result)
@@ -42,9 +111,24 @@ function App() {
   }, [selectedId])
 
   useEffect(() => {
-    api.health().then(setHealth).catch((error: Error) => setNotice(error.message))
+    if (supabaseAuthEnabled && !webSession) return
+    api.geminiSettings().then((settings) => setGeminiConfigured(settings.configured)).catch(() => undefined)
+    api.openRouterSettings().then((settings) => setOpenRouterConfigured(settings.configured)).catch(() => undefined)
+    Promise.all((["unit", "e2e", "security"] as const).map(async (kind) => [kind, await api.aiSettings(kind)] as const))
+      .then((entries) => setAIConfigs((current) => ({ ...current, ...Object.fromEntries(entries) })))
+      .catch(() => undefined)
     loadProjects().catch((error: Error) => setNotice(error.message))
-  }, [loadProjects])
+    if (supabaseAuthEnabled) api.runners().then(setRunners).catch(() => undefined)
+  }, [loadProjects, webSession])
+
+  useEffect(() => {
+    if (!supabaseAuthEnabled || !webSession) return
+    const timer = window.setInterval(() => {
+      loadProjects().catch(() => undefined)
+      api.runners().then(setRunners).catch(() => undefined)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [loadProjects, webSession])
 
   useEffect(() => {
     loadRuns().catch((error: Error) => setNotice(error.message))
@@ -54,7 +138,16 @@ function App() {
 
   useEffect(() => {
     if (!selectedId) { setAnalysis(null); return }
-    api.analyzeProject(selectedId).then(setAnalysis).catch((error: Error) => setNotice(error.message))
+    api.analyzeProject(selectedId).then((result) => {
+      setAnalysis(result)
+      if (result.codebases?.backend?.unit_script && !result.codebases?.frontend?.unit_script) setRunCodebase('backend')
+    }).catch((error: Error) => setNotice(error.message))
+    const currentProject = projects.find((item) => item.id === selectedId)
+    const initialCodebase = currentProject?.frontend_root && currentProject?.backend_root ? 'frontend' : currentProject?.backend_root ? 'backend' : 'single'
+    setRunCodebase(initialCodebase)
+    setE2eBaseUrl(currentProject?.frontend_url ?? '')
+    setGeneratedE2eTest(null)
+    setE2eUserFlow('')
   }, [selectedId])
 
   useEffect(() => {
@@ -64,6 +157,14 @@ function App() {
   }, [notice])
 
   const activeRun = runs.some((run) => run.status === 'running' || run.status === 'queued')
+  const selectedUnitAnalysis = analysis?.codebases?.[runCodebase] ?? analysis
+  const selectedUnitScript = selectedUnitAnalysis?.unit_script ?? project?.unit_script
+  const securityBudget = health?.security_max_budget_usd ?? 1
+  const projectRunner = project?.runner_id ? runners.find((runner) => runner.id === project.runner_id && !runner.revoked_at) : undefined
+  const projectRunnerOnline = Boolean(projectRunner?.last_seen_at && Date.now() - Date.parse(projectRunner.last_seen_at) < 30_000)
+  const remoteRunnerMode = supabaseAuthEnabled && !window.autotest
+  const securityRuntimeReady = remoteRunnerMode ? Boolean(projectRunnerOnline && projectRunner?.strix_available && projectRunner?.docker_available) : Boolean(health?.strix_available && health?.docker_available)
+  const securityReady = Boolean(aiConfigs.security.configured && securityRuntimeReady)
   const visibleRuns = useMemo(() => activeKind === 'all' ? runs : runs.filter((run) => run.kind === activeKind), [runs, activeKind])
   const passed = runs.filter((run) => run.status === 'passed').length
   const completed = runs.filter((run) => run.kind !== 'security' && ['passed', 'failed'].includes(run.status))
@@ -77,14 +178,40 @@ function App() {
     event.preventDefault()
     setBusy(true)
     try {
-      const added = await api.addProject(projectPath.trim())
-      await loadProjects()
+      const added = await api.addProject(projectPath.trim(), localFrontendUrl.trim(), localBackendUrl.trim())
+      setProjects((current) => [added, ...current.filter((item) => item.id !== added.id)])
       setSelectedId(added.id)
       setProjectPath('')
+      setLocalFrontendUrl('')
+      setLocalBackendUrl('')
       setProjectDialog(false)
-      setNotice(`Connected ${added.name}`)
+      setNotice(`Created project ${added.name}`)
     } catch (error) { setNotice((error as Error).message) }
     finally { setBusy(false) }
+  }
+
+  const addGitHubProject = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      const added = await api.addGitHubProject(githubUrl.trim(), githubFrontendUrl.trim(), githubBackendUrl.trim())
+      setProjects((current) => [added, ...current.filter((item) => item.id !== added.id)])
+      setSelectedId(added.id)
+      setGithubUrl('')
+      setGithubFrontendUrl('')
+      setGithubBackendUrl('')
+      setProjectDialog(false)
+      setNotice(`Cloned and connected ${added.name}`)
+    } catch (error) { setNotice((error as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  const chooseFolder = async (setter: (path: string) => void) => {
+    try {
+      const path = await window.autotest?.selectFolder()
+      if (path) setter(path)
+      else if (!window.autotest) setNotice('Folder picker is available in the installed Windows app.')
+    } catch (error) { setNotice((error as Error).message) }
   }
 
   const removeProject = async () => {
@@ -103,7 +230,8 @@ function App() {
     if (kind === 'security' && !confirmSecurityScope) { setSecurityDialog(true); return }
     setBusy(true)
     try {
-      const run = await api.startRun(project.id, kind, confirmSecurityScope)
+      const codebase = kind === 'e2e' ? 'frontend' : kind === 'security' ? 'single' : runCodebase
+      const run = await api.startRun(project.id, kind, confirmSecurityScope, codebase)
       await loadRuns()
       setNotice(`${kind === 'security' ? 'Security assessment' : kind === 'e2e' ? 'E2E tests' : 'Unit tests'} queued`)
       setExpandedRun(run.id)
@@ -123,21 +251,119 @@ function App() {
       const result = await api.setupTestScripts(project.id)
       setAnalysis(result.analysis)
       await loadProjects()
-      const added = Object.entries(result.added_scripts).map(([name, command]) => `${name}: ${command}`)
+      const added = Object.entries(result.added_scripts).flatMap(([key, value]) => typeof value === 'string' ? [`${key}: ${value}`] : Object.entries(value).map(([name, command]) => `${key} ${name}: ${command}`))
       setNotice(added.length ? `Generated ${added.join(' · ')}` : 'Analysis complete; no safe script changes were needed')
     } catch (error) { setNotice((error as Error).message) }
     finally { setAnalysisBusy(false) }
   }
 
+  const generateUnitTests = async () => {
+    if (!project || !generationSource.trim()) return
+    setGenerationBusy(true)
+    try { setGeneratedTest(await api.generateUnitTests(project.id, generationSource.trim(), runCodebase)) }
+    catch (error) { setNotice((error as Error).message) }
+    finally { setGenerationBusy(false) }
+  }
+
+  const generateE2ETests = async () => {
+    if (!project || !e2eBaseUrl.trim() || !e2eUserFlow.trim()) return
+    setE2eGenerationBusy(true)
+    try { setGeneratedE2eTest(await api.generateE2ETests(project.id, e2eBaseUrl.trim(), e2eUserFlow.trim())) }
+    catch (error) { setNotice((error as Error).message) }
+    finally { setE2eGenerationBusy(false) }
+  }
+
+  const saveGeneratedTest = async () => {
+    if (!project || !generatedTest) return
+    try {
+      const savedCodebase = generatedTest.codebase ?? runCodebase
+      await api.saveGeneratedTest(project.id, generatedTest.file_path, generatedTest.content, savedCodebase)
+      setNotice(`Saved ${generatedTest.file_path}. Run unit tests to validate it.`)
+      setGeneratedTest(null)
+      if (analysis) {
+        const codebases = analysis.codebases ? { ...analysis.codebases } : undefined
+        if (codebases?.[savedCodebase]) codebases[savedCodebase] = { ...codebases[savedCodebase]!, unit_test_file_count: codebases[savedCodebase]!.unit_test_file_count + 1 }
+        setAnalysis({ ...analysis, unit_test_file_count: analysis.unit_test_file_count + 1, codebases })
+      }
+    } catch (error) { setNotice((error as Error).message) }
+  }
+
+  const saveGeneratedE2eTest = async () => {
+    if (!project || !generatedE2eTest) return
+    try {
+      const savedPath = generatedE2eTest.file_path
+      await api.saveGeneratedTest(project.id, savedPath, generatedE2eTest.content, 'frontend')
+      setGeneratedE2eTest(null)
+      try {
+        const setup = await api.setupTestScripts(project.id)
+        setAnalysis(setup.analysis)
+        await loadProjects()
+        setNotice(setup.analysis.e2e_script ? `Saved ${savedPath}; ${setup.analysis.e2e_script} is ready to run.` : `Saved ${savedPath}. Install @playwright/test, then analyze scripts to enable E2E runs.`)
+      } catch (error) {
+        setNotice(`Saved ${savedPath}, but automatic script setup failed: ${(error as Error).message}`)
+        api.analyzeProject(project.id).then(setAnalysis).catch(() => undefined)
+      }
+    } catch (error) { setNotice((error as Error).message) }
+  }
+
   const explainRun = async (run: Run) => {
-    if (!aiModel.trim()) { setAiDialog(true); return }
     setAiBusyRun(run.id)
     try {
-      const result = await api.explain({ model: aiModel.trim(), command: run.command, output: run.output || run.error || 'No output captured.', status: run.status })
+      const result = await api.explain({ command: run.command, output: run.output || run.error || 'No output captured.', status: run.status })
       setAiAnswer((current) => ({ ...current, [run.id]: result.explanation }))
     } catch (error) { setNotice((error as Error).message) }
     finally { setAiBusyRun('') }
   }
+
+  const openSettings = async () => {
+    setSettingsDialog(true)
+    try {
+      const [gemini, openRouter, unit, e2e, security] = await Promise.all([api.geminiSettings(), api.openRouterSettings(), api.aiSettings('unit'), api.aiSettings('e2e'), api.aiSettings('security')])
+      setGeminiConfigured(gemini.configured)
+      setOpenRouterConfigured(openRouter.configured)
+      setAIConfigs({ unit, e2e, security })
+      if (supabaseAuthEnabled) setRunners(await api.runners())
+    } catch (error) { setNotice((error as Error).message) }
+  }
+
+  const createRunnerPairingCode = async () => {
+    setPairingBusy(true)
+    try {
+      const result = await api.createRunnerPairingCode()
+      setPairingCode(result.pairing_code)
+      setPairingExpiry(result.expires_at)
+    } catch (error) { setNotice((error as Error).message) }
+    finally { setPairingBusy(false) }
+  }
+
+  const updateAIConfig = (kind: AIKind, update: Partial<AIProviderSettings>) => {
+    setAIConfigs((current) => ({ ...current, [kind]: { ...current[kind], ...update } }))
+  }
+
+  const saveAIConfig = async (kind: AIKind) => {
+    const config = aiConfigs[kind]
+    setSettingsBusy(true)
+    try {
+      const saved = await api.saveAISettings(kind, { provider: config.provider, model: config.model, base_url: config.base_url })
+      setAIConfigs((current) => ({ ...current, [kind]: saved }))
+      setNotice(`${kind.toUpperCase()} AI settings saved on this computer.`)
+    } catch (error) { setNotice((error as Error).message) }
+    finally { setSettingsBusy(false) }
+  }
+
+  const exportRunReport = async () => {
+    if (!project || !window.autotest) { setNotice('PDF export is available in the installed Windows app.'); return }
+    setReportBusy(true)
+    try {
+      const report = buildRunReport(project, runs)
+      const file = await window.autotest.saveRunReport(report, `${safeFileName(project.name)}-test-report.pdf`)
+      if (file) setNotice(`Saved test report: ${file}`)
+    } catch (error) { setNotice(`Could not create PDF report: ${(error as Error).message}`) }
+    finally { setReportBusy(false) }
+  }
+
+  if (supabaseAuthEnabled && !authReady) return <div className="workspace-auth-loading">Loading your workspace…</div>
+  if (supabaseAuthEnabled && !webSession) return <WorkspaceLogin onAuthenticated={setWebSession}/>
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -145,53 +371,187 @@ function App() {
       <div className="workspace-select"><div className="workspace-avatar">P</div><span className="workspace-text"><b>Local workspace</b><small>Runs stay on this machine</small></span><ChevronDown size={15} /></div>
       <div className="side-label">PROJECT</div>
       <div className="project-picker"><FolderGit2 size={15}/><select aria-label="Choose project" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}><option value="">No project connected</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={14}/></div>
-      <button className="add-project-side" onClick={() => setProjectDialog(true)}><Plus size={14}/> Connect local project</button>
+      <button className="add-project-side" onClick={() => setProjectDialog(true)}><Plus size={14}/> Connect project</button>
       <div className="side-label nav-label">TESTING</div>
-      <nav>{[{ label: 'Overview', icon: Gauge }, { label: 'Test runs', icon: Activity, count: String(runs.length) }, { label: 'AI assistant', icon: Sparkles, badge: aiModel ? 'Local' : 'Setup' }].map(({ label, icon: Icon, count, badge }) => <button key={label} className={`nav-item ${activeNav === label ? 'selected' : ''}`} onClick={() => { setActiveNav(label); if (label === 'AI assistant') setAiDialog(true) }}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{count && <em>{count}</em>}{badge && <small>{badge}</small>}</button>)}</nav>
+      <nav>{[{ label: 'Overview', icon: Gauge }, { label: 'Test runs', icon: Activity, count: String(runs.length) }, { label: 'AI assistant', icon: Sparkles, badge: 'Nemotron' }].map(({ label, icon: Icon, count, badge }) => <button key={label} className={`nav-item ${activeNav === label ? 'selected' : ''}`} onClick={() => { setActiveNav(label); if (label === 'AI assistant') setAiDialog(true) }}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{count && <em>{count}</em>}{badge && <small>{badge}</small>}</button>)}</nav>
       <div className="side-label nav-label">PROJECT</div>
       <nav><button className="nav-item" onClick={() => setNotice('Coverage is reported by your project test runner when available')}><FileCode2 size={17}/><span>Code coverage</span></button><button className="nav-item" onClick={removeProject} disabled={!project || busy}><Settings2 size={17}/><span>Remove project</span></button></nav>
-      <div className="sidebar-bottom"><div className="usage-card"><div className="usage-title"><Activity size={14}/><b>Local runner</b><span>{health?.status === 'ok' ? 'Ready' : 'Offline'}</span></div><div className="usage-track"><span style={{ width: health?.status === 'ok' ? '100%' : '15%' }}/></div><small>API · {health?.database ?? 'local DB'}</small></div><div className="profile"><div className="profile-avatar">L</div><span><b>Local session</b><small>Private to this machine</small></span></div></div>
+      <div className="sidebar-bottom"><div className="usage-card"><div className="usage-title"><Activity size={14}/><b>Local runner</b><span>{health?.status === 'ok' ? 'Ready' : 'Offline'}</span></div><div className="usage-track"><span style={{ width: health?.status === 'ok' ? '100%' : '15%' }}/></div><small>SQLite · {health?.database ?? 'local data'}</small></div><button className="profile" onClick={openSettings}><div className="profile-avatar"><Settings2 size={15}/></div><span><b>App settings</b><small>AI provider keys and configuration</small></span></button></div>
     </aside>
 
     <main className="main-content">
-      <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${health?.status === 'ok' ? 'online' : ''}`}><i/>{health?.status === 'ok' ? 'API connected' : 'API offline'}</span><button className="icon-button" aria-label="Search runs" onClick={() => setNotice('Use the run type filters to find recent runs')}><Search size={17}/></button><button className="icon-button notification" aria-label="Notifications"><Bell size={17}/></button><div className="top-divider"/><button className="help-link" onClick={() => setNotice('See README.md for setup and runner requirements')}><CircleHelp size={16}/> Help</button></div></header>
+      <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? 'online' : ''}`}><i/>{remoteRunnerMode ? (projectRunnerOnline ? 'Local runner online' : 'Local runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner offline')}</span><button className="icon-button" aria-label="Search runs" onClick={() => setNotice('Use the run type filters to find recent runs')}><Search size={17}/></button><button className="icon-button notification" aria-label="Notifications"><Bell size={17}/></button><div className="top-divider"/><button className="help-link" onClick={openSettings}><CircleHelp size={16}/> Settings</button></div></header>
       <div className="page-content">
-        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${health?.status === 'ok' ? '' : 'offline'}`}/>{project ? 'CONNECTED LOCAL PROJECT' : 'LOCAL TEST WORKSPACE'}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the scripts discovered in this project and inspect their output.' : 'Connect a JavaScript or TypeScript project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !project.unit_script} onClick={() => startRun('unit')}><Play size={15} fill="currentColor"/> Run unit tests</button></div>
+        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}><Play size={15} fill="currentColor"/> Run unit tests</button></div>
 
         {project ? <>
-          <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} package scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${health?.status === 'ok' ? '' : 'offline'}`}/><span>{health?.status === 'ok' ? 'Local API ready' : 'Start API server'}</span><span className="runtime-divider">·</span><span>{health?.strix_available ? 'Strix available' : 'Strix not installed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
-          {analysis && <section className="analysis-panel"><div className="analysis-icon"><Sparkles size={17}/></div><div className="analysis-content"><div className="analysis-title">Codebase test analysis <span>{analysis.package_manager}</span></div><p>Found {analysis.source_file_count} source files · {analysis.unit_test_file_count} unit test files · {analysis.e2e_test_file_count} E2E test files</p><div className="analysis-detections"><span>Unit runner: <b>{analysis.unit_runner ?? 'not detected'}</b></span><span>E2E runner: <b>{analysis.e2e_runner ?? 'not detected'}</b></span></div>{analysis.unit_test_file_count === 0 && <small className="analysis-warning">No unit tests were found. Add test files before expecting meaningful pass/fail results.</small>}{analysis.missing_e2e_script && !analysis.playwright_installed && <small className="analysis-warning">Playwright is not installed. Add <code>@playwright/test</code> and E2E tests to enable E2E runs.</small>}</div>{(analysis.missing_unit_script || (analysis.missing_e2e_script && analysis.playwright_installed)) && <button className="setup-tests-button" disabled={analysisBusy} onClick={setupTestScripts}>{analysisBusy ? 'Analyzing…' : 'Analyze & generate scripts'} <ArrowRight size={14}/></button>}</section>}
-          <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Shield size={17}/>} label="Security runs" value={String(runs.filter((run) => run.kind === 'security').length)} change={health?.strix_available ? 'Strix ready' : 'Setup required'} note="local codebase scope" tone="orange" chart="security"/></section>
-          <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Uses scripts declared in <b>package.json</b>.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div><div className="test-cards">
-            <TestCard icon={<FlaskConical size={18}/>} tone="purple" title="Unit tests" tag="UNIT" detail="Runs the discovered test:unit, unit, or test script." meta={project.unit_script ? `${project.manager} run ${project.unit_script}` : 'Add test:unit or test script'} disabled={!project.unit_script || activeRun || busy} onRun={() => startRun('unit')}/>
-            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs test:e2e, e2e, or playwright from package.json." meta={project.e2e_script ? `${project.manager} run ${project.e2e_script}` : 'Add test:e2e or e2e script'} disabled={!project.e2e_script || activeRun || busy} onRun={() => startRun('e2e')}/>
-            <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security assessment" tag="STRIX" detail="Runs Strix against this local codebase in its Docker sandbox." meta={health?.strix_available && health.docker_available ? 'Requires explicit scope confirmation' : 'Install Strix + Docker + model'} disabled={!health?.strix_available || !health?.docker_available || activeRun || busy} onRun={() => startRun('security')}/>
+          <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} test scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/><span>{remoteRunnerMode ? (projectRunnerOnline ? `Runner online · ${projectRunner?.os_name ?? 'device'}` : 'Runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner starting')}</span><span className="runtime-divider">·</span><span>{aiConfigs.e2e.configured ? 'E2E AI ready' : 'E2E provider needed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
+          {analysis && <section className="analysis-panel"><div className="analysis-icon"><Sparkles size={17}/></div><div className="analysis-content"><div className="analysis-title">Codebase test analysis <span>{analysis.framework}</span></div><p>Found {analysis.source_file_count} source files · {analysis.unit_test_file_count} unit test files · {analysis.e2e_test_file_count} E2E test files</p>{analysis.codebases && Object.entries(analysis.codebases).map(([name, item]) => item && <div className="analysis-detections" key={name}><span>{name === 'frontend' ? 'Frontend' : 'Backend'}: <b>{item.source_file_count} source · {item.unit_test_file_count} unit tests · {item.e2e_test_file_count} E2E tests</b></span><span>Runner: <b>{item.unit_runner ?? 'not detected'}</b></span></div>)}<div className="analysis-detections"><span>Platforms: <b>{analysis.platforms.join(' + ')}</b></span><span>Unit runner: <b>{analysis.unit_runner ?? 'not detected'}</b></span></div><div className="analysis-detections"><span>E2E runner: <b>{analysis.e2e_runner ?? 'not detected'}</b></span></div>{analysis.native_test_setup && <small className="analysis-warning">Native iOS testing: {analysis.native_test_setup}. A registered React Native JavaScript test script can still run separately.</small>}{analysis.unit_test_file_count === 0 && <small className="analysis-warning">No unit tests were found in the primary codebase. Add test files before expecting meaningful pass/fail results.</small>}{analysis.missing_e2e_script && !analysis.playwright_installed && <small className="analysis-warning">Playwright is not installed. Add <code>@playwright/test</code> and E2E tests to enable browser E2E runs.</small>}</div>{(analysis.missing_unit_script || Object.values(analysis.codebases ?? {}).some((item) => item?.missing_unit_script) || (analysis.missing_e2e_script && analysis.playwright_installed)) && <button className="setup-tests-button" disabled={analysisBusy} onClick={setupTestScripts}>{analysisBusy ? 'Analyzing…' : 'Analyze & generate scripts'} <ArrowRight size={14}/></button>}</section>}
+          {project.source_type !== 'targets' && analysis && <>
+            <section className="test-generator"><div><b><Sparkles size={14}/> Generate unit tests with {aiConfigs.unit.model}</b><small>Choose a source file. AutoTest creates a draft for review; it never marks a generated test as verified until you run it.</small></div>{project.frontend_root && project.backend_root && <div className="codebase-selector"><label htmlFor="unit-codebase">Unit test codebase · generation and runs</label><select id="unit-codebase" value={runCodebase} onChange={(event) => { setRunCodebase(event.target.value as 'frontend' | 'backend'); setGenerationSource(''); setGeneratedTest(null) }}><option value="frontend">Frontend · {project.frontend_root}</option><option value="backend">Backend · {project.backend_root}</option></select></div>}<div className="generator-controls"><div className="source-file-picker"><input aria-label="Source file path" role="combobox" aria-autocomplete="list" aria-expanded={sourceDropdownOpen && matchingGenerationSources.length > 0} aria-controls="unit-source-options" placeholder="Choose a detected source file or enter its relative path" value={generationSource} onFocus={() => setSourceDropdownOpen(true)} onBlur={() => window.setTimeout(() => setSourceDropdownOpen(false), 120)} onKeyDown={(event) => { if (event.key === 'Escape') setSourceDropdownOpen(false); if (event.key === 'ArrowDown') setSourceDropdownOpen(true) }} onChange={(event) => { setGenerationSource(event.target.value); setSourceDropdownOpen(true) }}/>{sourceDropdownOpen && matchingGenerationSources.length > 0 && <div className="source-file-options" id="unit-source-options" role="listbox" aria-label="Detected source files">{matchingGenerationSources.map((path) => <button type="button" role="option" aria-selected={generationSource === path} key={path} title={path} onMouseDown={(event) => event.preventDefault()} onClick={() => { setGenerationSource(path); setSourceDropdownOpen(false) }}>{path}</button>)}</div>}</div><button className="secondary-button" disabled={generationBusy || !generationSource.trim() || !aiConfigs.unit.configured} onClick={generateUnitTests}>{generationBusy ? 'Generating…' : !aiConfigs.unit.configured ? 'Set up unit-test provider' : 'Generate unit test'}</button></div><div className="unit-helper-files"><b>Helper files detected</b>{unitHelperFiles.length ? <ul>{unitHelperFiles.map((path) => <li key={path}><code>{path}</code></li>)}</ul> : <span>No helper files detected.</span>}</div><small className="ai-data-note">Only the selected source and listed helper files, if any, plus compact test settings are sent to Nemotron. {!aiConfigs.unit.configured && <button className="text-button" onClick={openSettings}>Configure unit-test provider</button>}</small>{generatedTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedTest.codebase} · {generatedTest.file_path}</b><span>{generatedTest.model}</span></div><pre>{generatedTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedTest(null)}>Discard</button><button className="primary-button" onClick={saveGeneratedTest}>Approve and save test</button></div></div>}</section>
+            <section className="test-generator"><div><b><Sparkles size={14}/> Generate E2E tests with {aiConfigs.e2e.model}</b><small>Describe a browser journey. The selected provider drafts a Playwright test for review; your app must be running at the URL.</small></div><div className="generator-controls"><input aria-label="Application URL for E2E test" type="url" placeholder="http://localhost:3000" value={e2eBaseUrl} onChange={(event) => setE2eBaseUrl(event.target.value)}/></div><textarea className="e2e-flow-input" aria-label="E2E user journey" placeholder="Example: Open the sign-in page, enter a valid username and password, submit, and verify the projects dashboard appears." value={e2eUserFlow} onChange={(event) => setE2eUserFlow(event.target.value)}/><div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eGenerationBusy || !e2eBaseUrl.trim() || e2eUserFlow.trim().length < 10 || !aiConfigs.e2e.configured} onClick={generateE2ETests}>{e2eGenerationBusy ? 'Generating…' : !aiConfigs.e2e.configured ? 'Set up E2E provider' : 'Generate E2E test'}</button>{!aiConfigs.e2e.configured && <button className="text-button" onClick={openSettings}>Configure E2E provider</button>}</div><small className="ai-data-note">Configure an E2E provider first. The journey and selected page/route source files are sent to that provider. Check the provider’s terms before sending private code. Test only apps you own or are authorized to test.</small>{generatedE2eTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedE2eTest.file_path}</b><span>{generatedE2eTest.model}</span></div><pre>{generatedE2eTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedE2eTest(null)}>Discard</button><button className="primary-button" onClick={saveGeneratedE2eTest}>Approve and save E2E test</button></div></div>}</section>
+          </>}
+          <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Sparkles size={17}/>} label="Unit-test draft model" value={aiConfigs.unit.configured ? 'Ready' : 'Setup'} change={aiConfigs.unit.model} note="Unit-test drafts" tone="orange" chart="security"/></section>
+          <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Runs the unit-test command configured by the project.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div><div className="test-cards">
+            <TestCard icon={<FlaskConical size={18}/>} tone="purple" title="Unit tests" tag="UNIT" detail="Runs the discovered script in the selected codebase." meta={selectedUnitScript ? `${selectedUnitAnalysis?.package_manager ?? project.manager} run ${selectedUnitScript}` : 'Add test:unit or test script'} disabled={!selectedUnitScript || activeRun || busy} onRun={() => startRun('unit')}/>
+            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs frontend Playwright tests; installs Playwright and Chromium on the first run if needed." meta={project.e2e_script ? `${project.manager} run ${project.e2e_script}` : analysis?.e2e_test_file_count ? 'First run configures Playwright + Chromium' : 'Generate or add an E2E spec first'} disabled={(!project.e2e_script && !(analysis?.e2e_test_file_count ?? 0)) || activeRun || busy} onRun={() => startRun('e2e')}/>
+            <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security testing" tag={securityReady ? 'STRIX' : 'SETUP'} detail="Run a scoped Strix security assessment against the connected local repositories." meta={activeRun ? 'Another test run is active. Finish or cancel it first.' : busy ? 'Another app operation is in progress.' : !aiConfigs.security.configured ? 'Workspace Gemini key is not configured' : !securityRuntimeReady ? (remoteRunnerMode ? 'Connect an online runner with Strix and Docker' : 'Install Strix and start Docker') : `${aiConfigs.security.model} · up to ${securityBudget} per scan`} disabled={busy || activeRun} actionLabel={!aiConfigs.security.configured ? 'Configure' : !securityRuntimeReady ? 'Check setup' : 'Run'} onRun={() => { if (!aiConfigs.security.configured) void openSettings(); else if (!securityRuntimeReady) setNotice(remoteRunnerMode ? 'An online runner with Strix and Docker is required for security scans.' : 'Security scans need Strix and a running Docker Desktop.'); else setSecurityDialog(true) }}/>
           </div></section>
-          <section className="runs-section"><div className="section-heading runs-heading"><div><h2>{activeNav === 'Test runs' ? 'Test run history' : 'Recent activity'}</h2><p>Live status, exit codes, and captured runner output.</p></div><button className="icon-button more-runs" onClick={() => loadRuns()} aria-label="Refresh runs"><MoreHorizontal size={19}/></button></div>
+          <section className="runs-section"><div className="section-heading runs-heading"><div><h2>{activeNav === 'Test runs' ? 'Test run history' : 'Recent activity'}</h2><p>Live status, exit codes, and captured runner output.</p></div><div className="run-actions"><button className="secondary-button" disabled={!runs.length || reportBusy} onClick={exportRunReport}>{reportBusy ? 'Preparing PDF…' : 'Export PDF report'}</button><button className="icon-button more-runs" onClick={() => loadRuns()} aria-label="Refresh runs"><MoreHorizontal size={19}/></button></div></div>
             <div className="run-filters">{(['all', 'unit', 'e2e', 'security'] as const).map((kind) => <button key={kind} className={activeKind === kind ? 'filter-active' : ''} onClick={() => setActiveKind(kind)}>{kind === 'all' ? 'All runs' : kind === 'e2e' ? 'E2E' : kind === 'security' ? 'Security' : 'Unit'}</button>)}</div>
             <div className="run-table"><div className="table-head"><span>RUN</span><span>TYPE</span><span>STATUS</span><span>STARTED</span><span/></div>
-              {visibleRuns.length ? visibleRuns.map((run) => <div className="run-row-wrap" key={run.id}><div className="run-row"><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="row-arrow" onClick={() => setExpandedRun(expandedRun === run.id ? '' : run.id)} aria-label="Show run output"><ArrowUpRight size={16}/></button></div>{expandedRun === run.id && <div className="run-output"><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button onClick={() => cancelRun(run)}>Cancel run</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? 'Asking local model…' : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? 'Waiting for process output…' : 'No output was captured.')}</pre>{aiAnswer[run.id] && <div className="ai-answer"><b><Sparkles size={13}/> Local model analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
+              {visibleRuns.length ? visibleRuns.map((run) => <div className="run-row-wrap" key={run.id}><div className="run-row"><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="row-arrow" onClick={() => setExpandedRun(expandedRun === run.id ? '' : run.id)} aria-label="Show run output"><ArrowUpRight size={16}/></button></div>{expandedRun === run.id && <div className="run-output"><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button onClick={() => cancelRun(run)}>Cancel run</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? 'Asking Nemotron…' : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{run.status === 'failed' && <FailureDetails run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? 'Waiting for process output…' : 'No output was captured.')}</pre>{aiAnswer[run.id] && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
             </div>
           </section>
-        </> : <div className="welcome-card"><div className="welcome-icon"><FolderGit2 size={24}/></div><h2>Connect a local project</h2><p>AutoTest AI reads its package scripts, then runs the selected test command inside that project folder. Nothing is uploaded.</p><button className="primary-button" onClick={() => setProjectDialog(true)}><Plus size={15}/> Choose project folder</button><small>Current support: JavaScript and TypeScript projects with package.json.</small></div>}
-        <footer className="footer"><span><span className={`footer-dot ${health?.status === 'ok' ? '' : 'offline'}`}/> {health?.status === 'ok' ? 'Local API connected' : 'Local API unavailable'}</span><span>AutoTest AI <b>0.2.0</b></span></footer>
+        </> : <div className="welcome-card"><div className="welcome-icon"><FolderGit2 size={24}/></div><h2>Create a project</h2><p>Browse to a local folder or clone a public GitHub repository. The selected project is run locally by AutoTest AI.</p><button className="primary-button" onClick={() => setProjectDialog(true)}><Plus size={15}/> Connect project</button><small>Current support: package.json projects, Swift Packages, and Xcode source analysis.</small></div>}
+        <footer className="footer"><span><span className={`footer-dot ${health?.status === 'ok' ? '' : 'offline'}`}/> {health?.status === 'ok' ? 'Local runner connected' : 'Local API unavailable'}</span><span>AutoTest AI <b>0.2.0</b></span></footer>
       </div>
     </main>
 
-    {projectDialog && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setProjectDialog(false)}><form className="modal" onSubmit={addProject}><button type="button" className="modal-close" onClick={() => setProjectDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">LOCAL PROJECT</div><h2>Connect a project</h2><p>Enter the absolute path to a JavaScript or TypeScript project folder on this machine.</p><label htmlFor="project-path">Project folder path</label><input id="project-path" autoFocus placeholder={navigator.platform.startsWith('Win') ? 'C:\\Users\\you\\Projects\\my-app' : '/Users/you/Projects/my-app'} value={projectPath} onChange={(event) => setProjectPath(event.target.value)}/><div className="modal-note">The local API will read package.json and save the path on this machine. It will run only scripts you start.</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setProjectDialog(false)}>Cancel</button><button className="primary-button" disabled={!projectPath.trim() || busy}>{busy ? 'Connecting…' : 'Connect project'}</button></div></form></div>}
+    {projectDialog && supabaseAuthEnabled && !window.autotest && <RunnerConnectDialog pairingCode={pairingCode} pairingExpiry={pairingExpiry} pairingBusy={pairingBusy} runners={runners} serverUrl={(import.meta.env.VITE_API_URL?.trim() || `${window.location.origin}/api`).replace(/\/api\/?$/, '')} onCreateCode={createRunnerPairingCode} onRevoke={async (id) => { try { await api.revokeRunner(id); setRunners(await api.runners()) } catch (error) { setNotice((error as Error).message) } }} onClose={() => setProjectDialog(false)}/>}
+    {projectDialog && (!supabaseAuthEnabled || window.autotest) && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setProjectDialog(false)}><form className="modal project-connect-modal" onSubmit={projectSource === 'local' ? addProject : addGitHubProject}><button type="button" className="modal-close" onClick={() => setProjectDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">ADD A PROJECT</div><h2>Create a project</h2><p>Choose a folder already on this machine, or clone a public GitHub repository into AutoTest AI’s local workspace.</p><div className="connect-tabs"><button type="button" className={projectSource === 'local' ? 'active' : ''} onClick={() => setProjectSource('local')}><FolderOpen size={14}/> Local folder</button><button type="button" className={projectSource === 'github' ? 'active' : ''} onClick={() => setProjectSource('github')}><Github size={14}/> GitHub</button></div>{projectSource === 'local' ? <><label htmlFor="project-path">Selected project folder</label><div className="folder-selected"><input id="project-path" placeholder={navigator.platform.startsWith('Win') ? 'C:\\Users\\you\\Projects\\my-app' : '/Users/you/Projects/my-app'} value={projectPath} onChange={(event) => setProjectPath(event.target.value)}/><button type="button" className="secondary-button" onClick={() => chooseFolder(setProjectPath)}><Folder size={14}/> Browse</button></div><label htmlFor="local-frontend" className="url-field-label">Frontend folder path (optional)</label><div className="folder-selected"><input id="local-frontend" type="text" placeholder="D:\Projects\my-app\frontend" value={localFrontendUrl} onChange={(event) => setLocalFrontendUrl(event.target.value)}/><button type="button" className="secondary-button" onClick={() => chooseFolder(setLocalFrontendUrl)}><Folder size={14}/> Browse</button></div><label htmlFor="local-backend" className="url-field-label">Backend folder path (optional)</label><div className="folder-selected"><input id="local-backend" type="text" placeholder="D:\Projects\my-app\backend" value={localBackendUrl} onChange={(event) => setLocalBackendUrl(event.target.value)}/><button type="button" className="secondary-button" onClick={() => chooseFolder(setLocalBackendUrl)}><Folder size={14}/> Browse</button></div><div className="modal-note">Choose one project folder, or provide a frontend folder, backend folder, or both. Each folder needs package.json, Package.swift, or an Xcode project/workspace.</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setProjectDialog(false)}>Cancel</button><button className="primary-button" disabled={busy || (!projectPath.trim() && !localFrontendUrl.trim() && !localBackendUrl.trim()) || (Boolean(projectPath.trim()) && Boolean(localFrontendUrl.trim() || localBackendUrl.trim()))}>{busy ? 'Connecting…' : 'Connect project'}</button></div></> : <><label htmlFor="github-url">GitHub repository URL</label><input id="github-url" autoFocus placeholder="https://github.com/owner/repository" value={githubUrl} onChange={(event) => setGithubUrl(event.target.value)}/><label htmlFor="github-frontend" className="url-field-label">Frontend URL (optional)</label><input id="github-frontend" type="url" placeholder="https://app.example.com" value={githubFrontendUrl} onChange={(event) => setGithubFrontendUrl(event.target.value)}/><label htmlFor="github-backend" className="url-field-label">Backend URL (optional)</label><input id="github-backend" type="url" placeholder="https://api.example.com" value={githubBackendUrl} onChange={(event) => setGithubBackendUrl(event.target.value)}/><div className="modal-note">Provide a GitHub repository URL to clone source and run its suites, or leave it blank and provide both deployment URLs for availability checks. Public repositories are cloned locally; private repos are not supported yet.</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setProjectDialog(false)}>Cancel</button><button className="primary-button" disabled={busy || (!githubUrl.trim() && (!githubFrontendUrl.trim() || !githubBackendUrl.trim())) || Boolean(githubFrontendUrl.trim()) !== Boolean(githubBackendUrl.trim())}><Github size={14}/>{busy ? (githubUrl.trim() ? 'Cloning…' : 'Connecting…') : (githubUrl.trim() ? 'Clone repository' : 'Connect targets')}</button></div></>}</form></div>}
 
-    {securityDialog && <div className="modal-backdrop"><div className="modal"><button className="modal-close" onClick={() => setSecurityDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker security-kicker">AUTHORIZED SECURITY TEST</div><h2>Confirm scan scope</h2><p>Strix runs an autonomous security assessment against the registered local codebase. Its agent can execute tools inside its Docker sandbox.</p><div className="scope-box"><Shield size={16}/><div><b>{project?.name}</b><small>{project?.root}</small></div></div><div className="modal-note">Only proceed if you own this project or have explicit authorization. The scan uses your configured Strix model provider.</div><div className="modal-actions"><button className="secondary-button" onClick={() => setSecurityDialog(false)}>Cancel</button><button className="primary-button security-button" disabled={busy} onClick={() => startRun('security', true)}><Play size={14} fill="currentColor"/> Confirm and scan</button></div></div></div>}
+    {securityDialog && <div className="modal-backdrop"><div className="modal"><button className="modal-close" onClick={() => setSecurityDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker security-kicker">AUTHORIZED SECURITY TEST</div><h2>Confirm scan scope</h2><p>Strix scans the registered source repositories. For React Native it is instructed to inspect JavaScript/TypeScript, iOS and Android source/configuration. It does not build or instrument a mobile app or emulator.</p><div className="scope-box"><Shield size={16}/><div><b>{project?.name}</b><small>{project?.frontend_root || project?.root}</small></div></div>{project?.backend_root && project.backend_root !== (project.frontend_root || project.root) && <div className="scope-box"><Shield size={16}/><div><b>Registered backend source</b><small>{project.backend_root}</small></div></div>}{project?.backend_url && analysis?.react_native && <div className="scope-box"><Shield size={16}/><div><b>Registered backend API target</b><small>{project.backend_url}</small></div></div>}<div className="modal-note">Only assess systems you own or are authorized to test. The configured security provider and Strix receive project context. This quick scan is capped at $<b>{securityBudget}</b> total model spend for the scan; it may stop early at that cap.{aiConfigs.security.provider === 'gemini' && <> Gemini Flash can refuse some security-agent requests. Gemini Flash Cyber is restricted to approved Fairwind partners.</>} Review Strix findings and repository changes after the run.</div><div className="modal-actions"><button className="secondary-button" onClick={() => setSecurityDialog(false)}>Cancel</button><button className="primary-button security-button" disabled={busy} onClick={() => startRun('security', true)}><Play size={14} fill="currentColor"/> Confirm and scan</button></div></div></div>}
 
-    {aiDialog && <div className="modal-backdrop"><form className="modal" onSubmit={(event) => { event.preventDefault(); window.localStorage.setItem('autotest-ai-model', aiModel.trim()); setAiDialog(false); setNotice('Local model saved') }}><button type="button" className="modal-close" onClick={() => setAiDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">OPTIONAL LOCAL AI</div><h2>Connect an Ollama model</h2><p>AutoTest AI can send a failed run’s command and captured output to Ollama on this machine for a plain-language explanation. The app never sends it to a hosted model.</p><label htmlFor="ai-model">Installed model name</label><input id="ai-model" placeholder="for example, qwen2.5-coder:7b" value={aiModel} onChange={(event) => setAiModel(event.target.value)}/><div className="modal-note">Start Ollama at its default local address and pull the model first. See the README for setup. Analysis is advisory and does not run commands or edit files.</div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setAiModel(''); window.localStorage.removeItem('autotest-ai-model'); setAiDialog(false) }}>Disconnect</button><button className="primary-button" disabled={!aiModel.trim()}>Save model</button></div></form></div>}
+    {settingsDialog && <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setSettingsDialog(false)}><div className="modal ai-settings-modal"><button type="button" className="modal-close" onClick={() => setSettingsDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">AI CONFIGURATION</div><h2>Workspace AI settings</h2><p>Unit-test generation and run explanations use the team OpenRouter key with Nemotron. E2E generation and security use the team Gemini key. Both keys stay on the backend and are never shown to teammates.</p><div className="theme-setting"><div><b>Appearance</b><small>Choose the look for this app. Saved on this computer.</small></div><div className="theme-options" role="group" aria-label="Color theme"><button type="button" className={theme === 'light' ? 'selected' : ''} aria-pressed={theme === 'light'} onClick={() => setTheme('light')}><Sun size={14}/> Light</button><button type="button" className={theme === 'dark' ? 'selected' : ''} aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}><Moon size={14}/> Dark</button></div></div><div className="auth-user-row"><span>Signed in as {webSession?.user.email}</span><button type="button" className="secondary-button" onClick={() => void signOut().finally(() => setWebSession(null))}>Sign out</button></div>
+      <div className={`managed-key-status ${geminiConfigured ? 'ready' : 'missing'}`}><span>{geminiConfigured ? 'Team Gemini key is configured on the server.' : 'Team Gemini key has not been configured on the server.'}</span><small>The key is managed outside this app and is never shown to teammates.</small></div>
+      <div className={`managed-key-status ${openRouterConfigured ? 'ready' : 'missing'}`}><span>{openRouterConfigured ? 'OpenRouter key is configured for unit-test generation and Nemotron explanations.' : 'OpenRouter key is missing; unit-test generation and explanations are unavailable.'}</span><small>E2E generation and security continue to use Gemini.</small></div>
+      <AIProviderEditor kind="unit" title="Unit-test generation" config={aiConfigs.unit} busy={settingsBusy} onChange={(update) => updateAIConfig('unit', update)} onSave={() => saveAIConfig('unit')}/>
+      <AIProviderEditor kind="e2e" title="E2E-test generation" config={aiConfigs.e2e} busy={settingsBusy} onChange={(update) => updateAIConfig('e2e', update)} onSave={() => saveAIConfig('e2e')}/>
+      <AIProviderEditor kind="security" title="Security testing (Strix)" config={aiConfigs.security} busy={settingsBusy} onChange={(update) => updateAIConfig('security', update)} onSave={() => saveAIConfig('security')}/></div></div>}
+
+    {aiDialog && <div className="modal-backdrop"><div className="modal"><button type="button" className="modal-close" onClick={() => setAiDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">NEMOTRON · OPENROUTER</div><h2>AI run explanations</h2><p>Nemotron can summarize a failed run in everyday language, point to the likely file, and suggest a safe next step.</p><div className="modal-note">The centrally managed OpenRouter key enables explanations. The response is advisory; it does not edit code or run commands.</div><div className="modal-actions"><button className="secondary-button" onClick={() => { setAiDialog(false); openSettings() }}>AI provider status</button><button className="primary-button" onClick={() => setAiDialog(false)}>Done</button></div></div></div>}
 
     {notice && <div className="toast"><div className="toast-icon"><Check size={15}/></div><span>{notice}</span><button onClick={() => setNotice('')}>×</button></div>}
   </div>
 }
 
+type AIProviderEditorProps = {
+  kind: AIKind
+  title: string
+  config: AIProviderSettings
+  busy: boolean
+  onChange: (update: Partial<AIProviderSettings>) => void
+  onSave: () => void
+}
+
+function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSession) => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [passwordSetup, setPasswordSetup] = useState(authLinkFlow() !== null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setMessage('')
+    try {
+      if (passwordSetup) onAuthenticated(await setAccountPassword(password))
+      else onAuthenticated(await signIn(email.trim(), password))
+    } catch (error) { setMessage((error as Error).message) }
+    finally { setBusy(false) }
+  }
+  return <main className="workspace-auth-screen"><form className="workspace-auth-card" onSubmit={submit}><div className="brand-mark"><Command size={16}/></div><div className="modal-kicker">AUTOTEST AI WORKSPACE</div><h1>{passwordSetup ? 'Set your password' : 'Sign in'}</h1><p>{passwordSetup ? 'Choose a password to activate your invited workspace account.' : 'Sign in to access your team’s projects and test history. Workspace access is invitation-only; ask the owner to invite you.'}</p>{!passwordSetup && <><label htmlFor="workspace-email">Email</label><input id="workspace-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)}/></>}<label htmlFor="workspace-password">{passwordSetup ? 'New password' : 'Password'}</label><input id="workspace-password" type="password" autoComplete={passwordSetup ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)}/>{message && <div className="workspace-auth-message">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? 'Please wait…' : passwordSetup ? 'Set password and continue' : 'Sign in'}</button>{passwordSetup && <button type="button" className="text-button" onClick={() => { setPasswordSetup(false); setPassword(''); setMessage('') }}>Back to sign in</button>}</form></main>
+}
+
+function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, runners, serverUrl, onCreateCode, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onRevoke: (id: string) => void; onClose: () => void }) {
+  const connected = runners.filter((runner) => !runner.revoked_at)
+  const runnerCommand = navigator.platform.startsWith('Win') ? '.\\autotest-runner-windows.exe' : navigator.platform.startsWith('Mac') ? './autotest-runner-macos' : './autotest-runner-linux'
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal runner-connect-modal">
+      <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={18}/></button>
+      <div className="modal-kicker">LOCAL RUNNER</div><h2>Connect a device</h2>
+      <p>Pair a runner on the computer that has the project folder. The web app queues jobs; the runner executes them locally and sends results to your workspace.</p>
+      <div className="runner-downloads"><b>Get the runner for your device</b><div>
+        <a href="https://github.com/AritraBasakCode/AutoTest/actions/workflows/build-runner.yml" target="_blank" rel="noreferrer">Builds and workflow artifacts</a>
+        <a href="https://github.com/AritraBasakCode/AutoTest/releases" target="_blank" rel="noreferrer">Published runner releases</a>
+      </div></div>
+      <button type="button" className="primary-button" disabled={pairingBusy} onClick={onCreateCode}>{pairingBusy ? 'Creating code…' : pairingCode ? 'Create a new pairing code' : 'Create pairing code'}</button>
+      {pairingCode && <div className="runner-pairing"><span>One-time code · expires {new Date(pairingExpiry).toLocaleTimeString()}</span><strong>{pairingCode}</strong>
+        <small>Open a terminal in the downloaded runner’s folder, then run:</small>
+        <code>{runnerCommand} connect --server "{serverUrl}" --code "{pairingCode}"</code>
+        <code>{runnerCommand} add "&lt;project folder&gt;"</code>
+        <code>{runnerCommand} add --frontend "&lt;app folder&gt;" --backend "&lt;backend folder&gt;"</code>
+        <code>{runnerCommand} add --frontend "&lt;app folder&gt;" --backend "&lt;backend folder&gt;" --frontend-url "http://localhost:3000" --backend-url "http://localhost:8000"</code>
+        <code>{runnerCommand} clone "https://github.com/owner/repository"</code>
+        <code>{runnerCommand} run</code>
+        <small>The one-time code expires in 10 minutes. The saved device token can be revoked here.</small>
+      </div>}
+      <div className="modal-note">The runner needs Node.js for JavaScript tests. Security scans also need Strix and Docker on the runner device. Native Xcode tests require a Mac with Xcode.</div>
+      <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = runner.last_seen_at ? Date.now() - Date.parse(runner.last_seen_at) < 30_000 : false; return <div className="runner-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small></div><button type="button" className="secondary-button" onClick={() => onRevoke(runner.id)}>Revoke</button></div> }) : <small>No runners paired yet.</small>}</section>
+      <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
+    </div>
+  </div>
+}
+
+function AIProviderEditor({ kind, title, config, busy, onChange, onSave }: AIProviderEditorProps) {
+  const prefix = kind === 'unit' ? 'unit-ai' : kind === 'e2e' ? 'e2e-ai' : 'security-ai'
+  const providerName = kind === 'unit' ? 'NVIDIA Nemotron via OpenRouter · workspace managed' : 'Google Gemini · workspace managed'
+  return <section className="ai-provider-editor">
+    <h3>{title}</h3>
+    <label>Provider</label><div className="managed-provider-label">{providerName}</div>
+    <label htmlFor={prefix + '-model'}>Model name</label>
+    <input id={prefix + '-model'} value={config.model} onChange={(event) => onChange({ model: event.target.value })} placeholder={kind === 'unit' ? 'OpenRouter model ID' : 'Gemini model ID'} />
+    <div className="modal-actions"><span/>{!config.configured && <small>Workspace owner must configure the {kind === 'unit' ? 'OpenRouter' : 'Gemini'} key on the server.</small>}<button type="button" className="primary-button" disabled={busy || !config.model.trim() || !config.configured} onClick={onSave}>{busy ? 'Saving…' : 'Save ' + kind + ' model'}</button></div>
+  </section>
+}
+
+function failureFindings(run: Run): { title: string; location?: string }[] {
+  if (run.status !== 'failed') return []
+  const text = `${run.error ?? ''}\n${run.output}`
+  const findings: { title: string; location?: string }[] = []
+  const seen = new Set<string>()
+  const add = (title: string, location?: string) => {
+    const key = `${title}|${location ?? ''}`
+    if (!seen.has(key)) { seen.add(key); findings.push({ title, location }) }
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const ts = line.match(/^\s*(.+?):(\d+):(\d+)\s+-\s+error\s+(TS\d+):\s*(.*)$/)
+    if (ts) add(`The project has a TypeScript issue: ${ts[5]}`, `${ts[1]}:${ts[2]}:${ts[3]}`)
+  }
+  const stack = text.match(/^\s*at .+?\(?(.+?\.(?:ts|tsx|js|jsx)):(\d+):(\d+)\)?\s*$/m)
+  if (stack) add('The failure points to this line in your project.', `${stack[1]}:${stack[2]}:${stack[3]}`)
+  if (/Foreign key constraint violated/i.test(text)) add('A test tried to save a record linked to something that is missing. Check the test data and the order records are created.')
+  if (/Can't reach database server|ECONNREFUSED/i.test(text)) add('The tests could not connect to the database. Start it and check the database address in the test settings.')
+  if (/No tests found|No tests to run/i.test(text)) add('The test runner could not find any tests. Check that the test file is in the right folder and uses a name Jest or Vitest recognizes.')
+  if (/Received promise resolved instead of rejected/i.test(text)) add('This test expected the operation to fail, but it succeeded. The expected behavior or the test may need updating.')
+  if (/Cannot find module|Module not found/i.test(text)) add('A file or library required by the test could not be found. Check the import path and install the project dependencies.')
+  if (/jest is not recognized|command not found.*jest|vitest.*not found/i.test(text)) add('The test runner is not installed in this project yet. Install its dependencies, then run the test again.')
+  if (/Validation Error|Unknown option/i.test(text)) add('The test runner configuration contains an option it does not recognize. Review the Jest or Vitest configuration shown in the output.')
+  if (/Test Suites:.*failed/i.test(text) && findings.length === 0) add('One or more test groups failed. The first failure in the output below usually has the specific expectation and file location.')
+  if (findings.length === 0) add('The test run stopped before it could finish. Expand the output below; the first error message is usually the best place to start.')
+  return findings.slice(0, 12)
+}
+
+function FailureDetails({ run }: { run: Run }) {
+  const findings = failureFindings(run)
+  if (!findings.length) return null
+  return <div className="failure-details"><b>What needs attention</b><ul>{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>Where: {finding.location}</code>}</li>)}</ul></div>
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
+}
+
+function safeFileName(value: string): string { return value.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'project' }
+
+function buildRunReport(project: Project, runs: Run[]): string {
+  const passed = runs.filter((run) => run.status === 'passed').length
+  const failed = runs.filter((run) => run.status === 'failed').length
+  const rows = runs.map((run) => {
+    const findings = failureFindings(run)
+    const findingsHtml = findings.length ? `<ul>${findings.map((finding) => `<li>${escapeHtml(finding.title)}${finding.location ? ` <code>${escapeHtml(finding.location)}</code>` : ''}</li>`).join('')}</ul>` : '<p>No failure details detected.</p>'
+    const output = run.output || run.error || 'No output captured.'
+    const clipped = output.length > 60000 ? `${output.slice(0, 60000)}\n[Output clipped in PDF report.]` : output
+    return `<section><h2>${escapeHtml(run.kind.toUpperCase())} — ${escapeHtml(run.status.toUpperCase())}</h2><p><b>Started:</b> ${escapeHtml(new Date(run.started_at).toLocaleString())} · <b>Exit code:</b> ${run.exit_code ?? '—'}</p><p><b>Command:</b> <code>${escapeHtml(run.command)}</code></p><h3>Failure details and locations</h3>${findingsHtml}<h3>Captured output</h3><pre>${escapeHtml(clipped)}</pre></section>`
+  }).join('')
+  return `<!doctype html><html><head><meta charset="utf-8"><title>AutoTest report</title><style>body{font:12px Arial,sans-serif;color:#222;margin:36px}h1{font-size:24px}h2{font-size:17px;border-top:1px solid #ddd;padding-top:18px}h3{font-size:12px;margin:14px 0 6px}section{page-break-inside:avoid;margin:24px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f6;padding:12px;font:9px Consolas,monospace}code{font:10px Consolas,monospace;color:#9b322b}li{margin:5px 0}.muted{color:#666}</style></head><body><h1>AutoTest AI — Test report</h1><p><b>Project:</b> ${escapeHtml(project.name)}</p><p><b>Location:</b> ${escapeHtml(project.root)}</p><p><b>Generated:</b> ${escapeHtml(new Date().toLocaleString())}</p><p><b>Runs:</b> ${runs.length} · <b>Passed:</b> ${passed} · <b>Failed:</b> ${failed}</p><p class="muted">Includes captured commands, statuses, exit codes, detected failure locations, and runner output.</p>${rows}</body></html>`
+}
+
 function RunIcon({ kind }: { kind: Run['kind'] }) { return kind === 'unit' ? <FlaskConical size={16}/> : kind === 'e2e' ? <Activity size={16}/> : <Shield size={16}/> }
 function Metric({ icon, label, value, change, note, tone, chart }: { icon: ReactNode; label: string; value: string; change: string; note: string; tone: string; chart: string }) { return <div className="metric-card"><div className="metric-top"><div className={`metric-icon ${tone}`}>{icon}</div><span>{label}</span><button aria-label="Metric information"><CircleHelp size={14}/></button></div><div className="metric-main"><strong>{value}</strong><div className="metric-chart" aria-hidden="true"><Chart type={chart}/></div></div><div className="metric-bottom"><span className={`metric-change ${tone}`}>{change}</span><span>{note}</span></div></div> }
 function Chart({ type }: { type: string }) { const lines: Record<string, string> = { pass: 'M1 25 C12 22 18 24 27 16 S40 18 48 12 S60 16 68 7 S79 11 89 4', time: 'M1 8 C11 9 16 16 27 13 S40 17 50 20 S61 15 68 19 S79 12 89 17', security: 'M1 6 C14 8 14 19 29 15 S40 22 53 20 S68 13 76 17 S84 13 89 12' }; return <svg viewBox="0 0 90 30" preserveAspectRatio="none"><path d={lines[type]}/></svg> }
-function TestCard({ icon, tone, title, tag, detail, meta, disabled, onRun }: { icon: ReactNode; tone: string; title: string; tag: string; detail: string; meta: string; disabled: boolean; onRun: () => void }) { return <article className={`test-card ${disabled ? 'test-card-disabled' : ''}`}><div className="test-card-top"><div className={`suite-icon ${tone}`}>{icon}</div><span className={`suite-tag ${tone}`}>{tag}</span></div><h3>{title}</h3><p>{detail}</p><div className="test-card-bottom"><span title={meta}>{meta}</span><button disabled={disabled} onClick={onRun}>Run <ArrowRight size={14}/></button></div></article> }
+function TestCard({ icon, tone, title, tag, detail, meta, disabled, actionLabel = 'Run', onRun }: { icon: ReactNode; tone: string; title: string; tag: string; detail: string; meta: string; disabled: boolean; actionLabel?: string; onRun: () => void }) { return <article className={`test-card ${disabled ? 'test-card-disabled' : ''}`}><div className="test-card-top"><div className={`suite-icon ${tone}`}>{icon}</div><span className={`suite-tag ${tone}`}>{tag}</span></div><h3>{title}</h3><p>{detail}</p><div className="test-card-bottom"><span title={meta}>{meta}</span><button disabled={disabled} onClick={onRun}>{actionLabel} <ArrowRight size={14}/></button></div></article> }
 function Status({ status }: { status: Run['status'] }) { const Icon = status === 'passed' ? Check : status === 'failed' ? Bug : status === 'cancelled' ? X : Zap; const label = status[0].toUpperCase() + status.slice(1); return <span className={`status ${status}`}><Icon size={13}/>{label}</span> }
 
 export default App

@@ -1,13 +1,23 @@
+import { getAccessToken } from './auth'
+
 export type Project = {
   id: string
   name: string
   root: string
+  frontend_root: string | null
+  backend_root: string | null
+  frontend_url: string | null
+  backend_url: string | null
+  source_type: 'local' | 'github' | 'targets'
+  runner_id?: string | null
   manager: string
   scripts: string[]
   unit_script: string | null
   e2e_script: string | null
   created_at: string
 }
+
+export type Runner = { id: string; name: string; created_at: string; last_seen_at: string | null; revoked_at: string | null; os_name: string | null; architecture: string | null; strix_available: boolean; docker_available: boolean }
 
 export type Run = {
   id: string
@@ -26,14 +36,31 @@ export type Health = {
   status: string
   strix_available: boolean
   docker_available: boolean
+  security_max_budget_usd: number
   database: string
 }
 
-export type ProjectAnalysis = {
+export type GeminiSettings = { configured: boolean; model: string }
+export type OpenRouterSettings = { configured: boolean; model: string }
+export type AIKind = 'unit' | 'e2e' | 'security'
+export type AIProvider = 'gemini' | 'openai-compatible'
+export type AIProviderSettings = { provider: AIProvider; model: string; base_url: string; configured: boolean; has_api_key: boolean }
+export type AIProviderSettingsInput = { provider: AIProvider; model: string; base_url?: string }
+
+export type CodebaseAnalysis = {
   project_name: string
   root: string
   package_manager: string
+  framework: string
+  platforms: string[]
+  swift_package: boolean
+  xcode_project: boolean
+  xcode_test_target: boolean
+  native_test_setup: string | null
+  react_native: boolean
   source_file_count: number
+  source_files: string[]
+  unit_test_helper_files: string[]
   unit_test_files: string[]
   e2e_test_files: string[]
   unit_test_file_count: number
@@ -50,17 +77,23 @@ export type ProjectAnalysis = {
   scripts: Record<string, string>
 }
 
-const API_ROOT = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000/api'
+export type ProjectAnalysis = CodebaseAnalysis & { codebases?: Partial<Record<'frontend' | 'backend' | 'single', CodebaseAnalysis>> }
+
+export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single' }
+
+const configuredApiRoot = import.meta.env.VITE_API_URL?.trim()
+const API_ROOT = configuredApiRoot || (window.autotest ? 'http://127.0.0.1:8765/api' : '/api')
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
+    const token = await getAccessToken() ?? await window.autotest?.apiToken()
     response = await fetch(`${API_ROOT}${path}`, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...init?.headers },
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
     })
   } catch {
-    throw new Error('Cannot reach the local AutoTest API. Start the backend and refresh.')
+    throw new Error('The AutoTest local runner is not responding. Restart the desktop app and try again.')
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { detail?: string } | null
@@ -71,15 +104,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<Health>('/health'),
+  geminiSettings: () => request<GeminiSettings>('/settings/gemini'),
+  saveGeminiKey: (apiKey: string) => request<GeminiSettings>('/settings/gemini', { method: 'PUT', body: JSON.stringify({ api_key: apiKey }) }),
+  openRouterSettings: () => request<OpenRouterSettings>('/settings/openrouter'),
+  saveOpenRouterKey: (apiKey: string) => request<OpenRouterSettings>('/settings/openrouter', { method: 'PUT', body: JSON.stringify({ api_key: apiKey }) }),
+  aiSettings: (kind: AIKind) => request<AIProviderSettings>(`/settings/ai/${kind}`),
+  saveAISettings: (kind: AIKind, settings: AIProviderSettingsInput) => request<AIProviderSettings>(`/settings/ai/${kind}`, { method: 'PUT', body: JSON.stringify(settings) }),
+  runners: () => request<Runner[]>('/runners'),
+  createRunnerPairingCode: () => request<{ pairing_code: string; expires_at: string }>('/runners/pair-code', { method: 'POST' }),
+  revokeRunner: (id: string) => request<{ status: string }>(`/runners/${id}`, { method: 'DELETE' }),
   projects: () => request<Project[]>('/projects'),
   analyzeProject: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analysis`),
-  setupTestScripts: (id: string) => request<{ analysis: ProjectAnalysis; added_scripts: Record<string, string>; helper_created: boolean; unit_tests_found: number; e2e_tests_found: number; e2e_setup_required: boolean }>(`/projects/${id}/setup-tests`, { method: 'POST' }),
-  addProject: (path: string) => request<Project>('/projects', { method: 'POST', body: JSON.stringify({ path }) }),
+  setupTestScripts: (id: string) => request<{ analysis: ProjectAnalysis; codebases?: Record<string, ProjectAnalysis>; added_scripts: Record<string, string> | Record<string, Record<string, string>>; helper_created: boolean; unit_tests_found: number; e2e_tests_found: number; e2e_setup_required: boolean }>(`/projects/${id}/setup-tests`, { method: 'POST' }),
+  generateUnitTests: (id: string, sourceFile: string, codebase: 'frontend' | 'backend' | 'single') => request<GeneratedTest>(`/projects/${id}/generate-unit-tests`, { method: 'POST', body: JSON.stringify({ source_file: sourceFile, codebase }) }),
+  generateE2ETests: (id: string, baseUrl: string, userFlow: string) => request<GeneratedTest>(`/projects/${id}/generate-e2e-tests`, { method: 'POST', body: JSON.stringify({ base_url: baseUrl, user_flow: userFlow }) }),
+  saveGeneratedTest: (id: string, filePath: string, content: string, codebase: 'frontend' | 'backend' | 'single') => request<{ file_path: string; status: string }>(`/projects/${id}/generated-tests`, { method: 'POST', body: JSON.stringify({ file_path: filePath, content, codebase }) }),
+  addProject: (path: string, frontendPath: string, backendPath: string) => request<Project>('/projects', { method: 'POST', body: JSON.stringify({ path, frontend_path: frontendPath, backend_path: backendPath }) }),
+  addGitHubProject: (url: string, frontendUrl: string, backendUrl: string) => request<Project>('/projects/github', { method: 'POST', body: JSON.stringify({ url, frontend_url: frontendUrl || null, backend_url: backendUrl || null }) }),
   removeProject: (id: string) => request<{ status: string }>(`/projects/${id}`, { method: 'DELETE' }),
   runs: (projectId: string) => request<Run[]>(`/projects/${projectId}/runs`),
-  startRun: (projectId: string, kind: Run['kind'], confirmSecurityScope = false) => request<Run>(`/projects/${projectId}/runs`, {
-    method: 'POST', body: JSON.stringify({ kind, confirm_security_scope: confirmSecurityScope }),
+  startRun: (projectId: string, kind: Run['kind'], confirmSecurityScope = false, codebase: 'frontend' | 'backend' | 'single' = 'single') => request<Run>(`/projects/${projectId}/runs`, {
+    method: 'POST', body: JSON.stringify({ kind, confirm_security_scope: confirmSecurityScope, codebase }),
   }),
   cancelRun: (runId: string) => request<{ status: string }>(`/runs/${runId}/cancel`, { method: 'POST' }),
-  explain: (input: { model: string; command: string; output: string; status: Run['status'] }) => request<{ model: string; explanation: string }>('/ai/explain', { method: 'POST', body: JSON.stringify(input) }),
+  explain: (input: { command: string; output: string; status: Run['status'] }) => request<{ model: string; explanation: string }>('/ai/explain', { method: 'POST', body: JSON.stringify(input) }),
 }
