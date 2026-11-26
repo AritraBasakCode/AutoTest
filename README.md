@@ -30,7 +30,6 @@ npm run desktop:package
 ```
 
 The installer appears in `release/`. Share that installer with teammates. They need Node.js and Git installed because AutoTest executes project package scripts and clones GitHub repositories; they do not need Python. Security assessments additionally require Docker Desktop, Strix, and the user Gemini API key.
-
 For frontend-only iteration, `npm run dev` still serves the Vite page, but the supported user workflow is the Windows desktop app.
 
 ## Connect and test projects
