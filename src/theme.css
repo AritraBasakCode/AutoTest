@@ -37,6 +37,7 @@
 :root[data-theme="dark"] .source-file-options button { color: #dedee4; }
 :root[data-theme="dark"] .source-file-options button:hover,
 :root[data-theme="dark"] .source-file-options button[aria-selected="true"] { background: #302a42; color: #d4c8ff; }
+:root[data-theme="dark"] .saved-test-confirmation { background: #1b2a20; border-color: #31583d; color: #a9e0b6; }
 :root[data-theme="dark"] .generated-preview-head,
 :root[data-theme="dark"] .modal-note,
 :root[data-theme="dark"] .run-output,

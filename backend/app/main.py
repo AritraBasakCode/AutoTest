@@ -376,7 +376,12 @@ def inspect_project(root: Path) -> tuple[str, dict[str, str]]:
 
 TEST_FILE_PATTERN = re.compile(r"(?:\.test|\.spec)\.(?:[cm]?[jt]sx?)$|Tests\.swift$", re.IGNORECASE)
 SOURCE_EXTENSIONS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".swift", ".kt", ".java"}
+UNIT_TEST_CONFIG_PREFIXES = ("jest.config.", "babel.config.", "metro.config.", "react-native.config.", "vitest.config.", "vite.config.", "webpack.config.", "rollup.config.", "eslint.config.", "prettier.config.", "postcss.config.", "tailwind.config.", ".eslintrc.", ".prettierrc.", ".babelrc.", ".swcrc.")
 IGNORED_DIRECTORIES = {".git", ".next", ".nuxt", ".venv", "node_modules", "dist", "build", "coverage", "vendor"}
+
+
+def is_unit_test_config_file(path: Path) -> bool:
+    return path.name.lower().startswith(UNIT_TEST_CONFIG_PREFIXES)
 
 
 def analyze_project(root: Path) -> dict[str, object]:
@@ -437,7 +442,7 @@ def analyze_project(root: Path) -> dict[str, object]:
                         node_test_style = node_test_style or "node:test" in sample
                     except OSError:
                         pass
-            elif suffix in SOURCE_EXTENSIONS and not filename.endswith((".d.ts", ".d.mts", ".d.cts")):
+            elif suffix in SOURCE_EXTENSIONS and not filename.endswith((".d.ts", ".d.mts", ".d.cts")) and not is_unit_test_config_file(path):
                 source_count += 1
                 if len(source_files) < 300 and not filename.endswith((".min.js", ".bundle.js")):
                     source_files.append(relative)
@@ -1758,14 +1763,17 @@ async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) ->
     project = get_project(project_id)
     if project["source_type"] == "targets":
         raise HTTPException(422, "Connect source code before generating unit tests.")
+    requested_source = Path(payload.source_file)
+    if TEST_FILE_PATTERN.search(requested_source.name) or is_unit_test_config_file(requested_source):
+        raise HTTPException(422, "Choose an application source file to test. Existing tests and Jest, Babel, Metro, or similar config files cannot be used as source targets.")
     if not AI_CONFIGS["unit"]["api_key"]:
         raise HTTPException(503, "Set up the Unit-test AI provider in App settings before generating tests.")
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
         return await generate_unit_test_via_runner(project, payload)
     root = selected_codebase_root(project, payload.codebase)
     source = project_file(root, payload.source_file)
-    if source.suffix.lower() not in SOURCE_EXTENSIONS or TEST_FILE_PATTERN.search(source.name):
-        raise HTTPException(422, "Choose a supported source file, not an existing test file.")
+    if source.suffix.lower() not in SOURCE_EXTENSIONS or TEST_FILE_PATTERN.search(source.name) or is_unit_test_config_file(source):
+        raise HTTPException(422, "Choose an application source file to test. Jest, Babel, Metro, and similar config files are helpers, not unit-test targets.")
     swift_source = source.suffix.lower() == ".swift"
     if swift_source and not (root / "Package.swift").is_file():
         raise HTTPException(422, "This Swift file belongs to an Xcode project. Create an XCTest target first; Swift Package test generation does not apply to Xcode projects.")

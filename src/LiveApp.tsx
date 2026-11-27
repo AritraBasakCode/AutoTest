@@ -11,6 +11,12 @@ import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn
 
 type KindFilter = 'all' | Run['kind']
 type Theme = 'light' | 'dark'
+const UNIT_TEST_CONFIG_PREFIXES = ['jest.config.', 'babel.config.', 'metro.config.', 'react-native.config.', 'vitest.config.', 'vite.config.', 'webpack.config.', 'rollup.config.', 'eslint.config.', 'prettier.config.', 'postcss.config.', 'tailwind.config.', '.eslintrc.', '.prettierrc.', '.babelrc.', '.swcrc.']
+
+function isUnitTestConfigPath(path: string): boolean {
+  const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  return UNIT_TEST_CONFIG_PREFIXES.some((prefix) => name.startsWith(prefix))
+}
 
 function initialTheme(): Theme {
   try { return localStorage.getItem('autotest-theme') === 'dark' ? 'dark' : 'light' }
@@ -61,6 +67,8 @@ function App() {
   const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false)
   const [generatedTest, setGeneratedTest] = useState<GeneratedTest | null>(null)
   const [generationBusy, setGenerationBusy] = useState(false)
+  const [savingGeneratedTest, setSavingGeneratedTest] = useState(false)
+  const [savedTestConfirmation, setSavedTestConfirmation] = useState('')
   const [e2eBaseUrl, setE2eBaseUrl] = useState('')
   const [e2eUserFlow, setE2eUserFlow] = useState('')
   const [generatedE2eTest, setGeneratedE2eTest] = useState<GeneratedTest | null>(null)
@@ -94,7 +102,7 @@ function App() {
 
   const project = projects.find((item) => item.id === selectedId) ?? null
   const generationAnalysis = analysis?.codebases?.[runCodebase] ?? analysis
-  const generationSources = generationAnalysis?.source_files ?? []
+  const generationSources = (generationAnalysis?.source_files ?? []).filter((path) => !isUnitTestConfigPath(path))
   const matchingGenerationSources = useMemo(() => {
     const query = generationSource.trim().toLowerCase()
     return query ? generationSources.filter((path) => path.toLowerCase().includes(query)).slice(0, 300) : generationSources
@@ -146,6 +154,7 @@ function App() {
     const initialCodebase = currentProject?.frontend_root && currentProject?.backend_root ? 'frontend' : currentProject?.backend_root ? 'backend' : 'single'
     setRunCodebase(initialCodebase)
     setE2eBaseUrl(currentProject?.frontend_url ?? '')
+    setSavedTestConfirmation('')
     setGeneratedE2eTest(null)
     setE2eUserFlow('')
   }, [selectedId])
@@ -260,6 +269,7 @@ function App() {
   const generateUnitTests = async () => {
     if (!project || !generationSource.trim()) return
     setGenerationBusy(true)
+    setSavedTestConfirmation('')
     try { setGeneratedTest(await api.generateUnitTests(project.id, generationSource.trim(), runCodebase)) }
     catch (error) { setNotice((error as Error).message) }
     finally { setGenerationBusy(false) }
@@ -275,10 +285,12 @@ function App() {
 
   const saveGeneratedTest = async () => {
     if (!project || !generatedTest) return
+    setSavingGeneratedTest(true)
     try {
       const savedCodebase = generatedTest.codebase ?? runCodebase
       await api.saveGeneratedTest(project.id, generatedTest.file_path, generatedTest.content, savedCodebase)
-      setNotice(`Saved ${generatedTest.file_path}. Run unit tests to validate it.`)
+      setSavedTestConfirmation(`${generatedTest.file_path} saved successfully. Run unit tests to verify it.`)
+      setNotice(`Saved ${generatedTest.file_path}.`)
       setGeneratedTest(null)
       if (analysis) {
         const codebases = analysis.codebases ? { ...analysis.codebases } : undefined
@@ -286,6 +298,7 @@ function App() {
         setAnalysis({ ...analysis, unit_test_file_count: analysis.unit_test_file_count + 1, codebases })
       }
     } catch (error) { setNotice((error as Error).message) }
+    finally { setSavingGeneratedTest(false) }
   }
 
   const saveGeneratedE2eTest = async () => {
@@ -388,7 +401,7 @@ function App() {
           <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} test scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/><span>{remoteRunnerMode ? (projectRunnerOnline ? `Runner online · ${projectRunner?.os_name ?? 'device'}` : 'Runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner starting')}</span><span className="runtime-divider">·</span><span>{aiConfigs.e2e.configured ? 'E2E AI ready' : 'E2E provider needed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
           {analysis && <section className="analysis-panel"><div className="analysis-icon"><Sparkles size={17}/></div><div className="analysis-content"><div className="analysis-title">Codebase test analysis <span>{analysis.framework}</span></div><p>Found {analysis.source_file_count} source files · {analysis.unit_test_file_count} unit test files · {analysis.e2e_test_file_count} E2E test files</p>{analysis.codebases && Object.entries(analysis.codebases).map(([name, item]) => item && <div className="analysis-detections" key={name}><span>{name === 'frontend' ? 'Frontend' : 'Backend'}: <b>{item.source_file_count} source · {item.unit_test_file_count} unit tests · {item.e2e_test_file_count} E2E tests</b></span><span>Runner: <b>{item.unit_runner ?? 'not detected'}</b></span></div>)}<div className="analysis-detections"><span>Platforms: <b>{analysis.platforms.join(' + ')}</b></span><span>Unit runner: <b>{analysis.unit_runner ?? 'not detected'}</b></span></div><div className="analysis-detections"><span>E2E runner: <b>{analysis.e2e_runner ?? 'not detected'}</b></span></div>{analysis.native_test_setup && <small className="analysis-warning">Native iOS testing: {analysis.native_test_setup}. A registered React Native JavaScript test script can still run separately.</small>}{analysis.unit_test_file_count === 0 && <small className="analysis-warning">No unit tests were found in the primary codebase. Add test files before expecting meaningful pass/fail results.</small>}{analysis.missing_e2e_script && !analysis.playwright_installed && <small className="analysis-warning">Playwright is not installed. Add <code>@playwright/test</code> and E2E tests to enable browser E2E runs.</small>}</div>{(analysis.missing_unit_script || Object.values(analysis.codebases ?? {}).some((item) => item?.missing_unit_script) || (analysis.missing_e2e_script && analysis.playwright_installed)) && <button className="setup-tests-button" disabled={analysisBusy} onClick={setupTestScripts}>{analysisBusy ? 'Analyzing…' : 'Analyze & generate scripts'} <ArrowRight size={14}/></button>}</section>}
           {project.source_type !== 'targets' && analysis && <>
-            <section className="test-generator"><div><b><Sparkles size={14}/> Generate unit tests with {aiConfigs.unit.model}</b><small>Choose a source file. AutoTest creates a draft for review; it never marks a generated test as verified until you run it.</small></div>{project.frontend_root && project.backend_root && <div className="codebase-selector"><label htmlFor="unit-codebase">Unit test codebase · generation and runs</label><select id="unit-codebase" value={runCodebase} onChange={(event) => { setRunCodebase(event.target.value as 'frontend' | 'backend'); setGenerationSource(''); setGeneratedTest(null) }}><option value="frontend">Frontend · {project.frontend_root}</option><option value="backend">Backend · {project.backend_root}</option></select></div>}<div className="generator-controls"><div className="source-file-picker"><input aria-label="Source file path" role="combobox" aria-autocomplete="list" aria-expanded={sourceDropdownOpen && matchingGenerationSources.length > 0} aria-controls="unit-source-options" placeholder="Choose a detected source file or enter its relative path" value={generationSource} onFocus={() => setSourceDropdownOpen(true)} onBlur={() => window.setTimeout(() => setSourceDropdownOpen(false), 120)} onKeyDown={(event) => { if (event.key === 'Escape') setSourceDropdownOpen(false); if (event.key === 'ArrowDown') setSourceDropdownOpen(true) }} onChange={(event) => { setGenerationSource(event.target.value); setSourceDropdownOpen(true) }}/>{sourceDropdownOpen && matchingGenerationSources.length > 0 && <div className="source-file-options" id="unit-source-options" role="listbox" aria-label="Detected source files">{matchingGenerationSources.map((path) => <button type="button" role="option" aria-selected={generationSource === path} key={path} title={path} onMouseDown={(event) => event.preventDefault()} onClick={() => { setGenerationSource(path); setSourceDropdownOpen(false) }}>{path}</button>)}</div>}</div><button className="secondary-button" disabled={generationBusy || !generationSource.trim() || !aiConfigs.unit.configured} onClick={generateUnitTests}>{generationBusy ? 'Generating…' : !aiConfigs.unit.configured ? 'Set up unit-test provider' : 'Generate unit test'}</button></div><div className="unit-helper-files"><b>Helper files detected</b>{unitHelperFiles.length ? <ul>{unitHelperFiles.map((path) => <li key={path}><code>{path}</code></li>)}</ul> : <span>No helper files detected.</span>}</div><small className="ai-data-note">Only the selected source and listed helper files, if any, plus compact test settings are sent to Nemotron. {!aiConfigs.unit.configured && <button className="text-button" onClick={openSettings}>Configure unit-test provider</button>}</small>{generatedTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedTest.codebase} · {generatedTest.file_path}</b><span>{generatedTest.model}</span></div><pre>{generatedTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedTest(null)}>Discard</button><button className="primary-button" onClick={saveGeneratedTest}>Approve and save test</button></div></div>}</section>
+            <section className="test-generator"><div><b><Sparkles size={14}/> Generate unit tests with {aiConfigs.unit.model}</b><small>Choose a source file. AutoTest creates a draft for review; it never marks a generated test as verified until you run it.</small></div>{project.frontend_root && project.backend_root && <div className="codebase-selector"><label htmlFor="unit-codebase">Unit test codebase · generation and runs</label><select id="unit-codebase" value={runCodebase} onChange={(event) => { setRunCodebase(event.target.value as 'frontend' | 'backend'); setGenerationSource(''); setGeneratedTest(null) }}><option value="frontend">Frontend · {project.frontend_root}</option><option value="backend">Backend · {project.backend_root}</option></select></div>}<div className="generator-controls"><div className="source-file-picker"><input aria-label="Source file path" role="combobox" aria-autocomplete="list" aria-expanded={sourceDropdownOpen && matchingGenerationSources.length > 0} aria-controls="unit-source-options" placeholder="Choose a detected source file or enter its relative path" value={generationSource} onFocus={() => setSourceDropdownOpen(true)} onBlur={() => window.setTimeout(() => setSourceDropdownOpen(false), 120)} onKeyDown={(event) => { if (event.key === 'Escape') setSourceDropdownOpen(false); if (event.key === 'ArrowDown') setSourceDropdownOpen(true) }} onChange={(event) => { setGenerationSource(event.target.value); setSourceDropdownOpen(true) }}/>{sourceDropdownOpen && matchingGenerationSources.length > 0 && <div className="source-file-options" id="unit-source-options" role="listbox" aria-label="Detected source files">{matchingGenerationSources.map((path) => <button type="button" role="option" aria-selected={generationSource === path} key={path} title={path} onMouseDown={(event) => event.preventDefault()} onClick={() => { setGenerationSource(path); setSourceDropdownOpen(false) }}>{path}</button>)}</div>}</div><button className="secondary-button" disabled={generationBusy || !generationSource.trim() || !aiConfigs.unit.configured} onClick={generateUnitTests}>{generationBusy ? 'Generating…' : !aiConfigs.unit.configured ? 'Set up unit-test provider' : 'Generate unit test'}</button></div><div className="unit-helper-files"><b>Helper files detected</b>{unitHelperFiles.length ? <ul>{unitHelperFiles.map((path) => <li key={path}><code>{path}</code></li>)}</ul> : <span>No helper files detected.</span>}</div>{savedTestConfirmation && <div role="status" className="saved-test-confirmation">{savedTestConfirmation}</div>}<small className="ai-data-note">Only the selected source and listed helper files, if any, plus compact test settings are sent to Nemotron. {!aiConfigs.unit.configured && <button className="text-button" onClick={openSettings}>Configure unit-test provider</button>}</small>{generatedTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedTest.codebase} · {generatedTest.file_path}</b><span>{generatedTest.model}</span></div><pre>{generatedTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedTest(null)}>Discard</button><button className="primary-button" disabled={savingGeneratedTest} onClick={saveGeneratedTest}>{savingGeneratedTest ? 'Saving…' : 'Approve and save test'}</button></div></div>}</section>
             <section className="test-generator"><div><b><Sparkles size={14}/> Generate E2E tests with {aiConfigs.e2e.model}</b><small>Describe a browser journey. The selected provider drafts a Playwright test for review; your app must be running at the URL.</small></div><div className="generator-controls"><input aria-label="Application URL for E2E test" type="url" placeholder="http://localhost:3000" value={e2eBaseUrl} onChange={(event) => setE2eBaseUrl(event.target.value)}/></div><textarea className="e2e-flow-input" aria-label="E2E user journey" placeholder="Example: Open the sign-in page, enter a valid username and password, submit, and verify the projects dashboard appears." value={e2eUserFlow} onChange={(event) => setE2eUserFlow(event.target.value)}/><div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eGenerationBusy || !e2eBaseUrl.trim() || e2eUserFlow.trim().length < 10 || !aiConfigs.e2e.configured} onClick={generateE2ETests}>{e2eGenerationBusy ? 'Generating…' : !aiConfigs.e2e.configured ? 'Set up E2E provider' : 'Generate E2E test'}</button>{!aiConfigs.e2e.configured && <button className="text-button" onClick={openSettings}>Configure E2E provider</button>}</div><small className="ai-data-note">Configure an E2E provider first. The journey and selected page/route source files are sent to that provider. Check the provider’s terms before sending private code. Test only apps you own or are authorized to test.</small>{generatedE2eTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedE2eTest.file_path}</b><span>{generatedE2eTest.model}</span></div><pre>{generatedE2eTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedE2eTest(null)}>Discard</button><button className="primary-button" onClick={saveGeneratedE2eTest}>Approve and save E2E test</button></div></div>}</section>
           </>}
           <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Sparkles size={17}/>} label="Unit-test draft model" value={aiConfigs.unit.configured ? 'Ready' : 'Setup'} change={aiConfigs.unit.model} note="Unit-test drafts" tone="orange" chart="security"/></section>
@@ -511,6 +524,12 @@ function failureFindings(run: Run): { title: string; location?: string }[] {
   }
   const stack = text.match(/^\s*at .+?\(?(.+?\.(?:ts|tsx|js|jsx)):(\d+):(\d+)\)?\s*$/m)
   if (stack) add('The failure points to this line in your project.', `${stack[1]}:${stack[2]}:${stack[3]}`)
+  if (/Cannot use import statement outside a module/i.test(text)) {
+    const esmFile = text.match(/(?:[A-Za-z]:)?[^\r\n]*?node_modules[\\/][^\r\n:]+:\d+/)?.[0]
+    const esmPackage = text.match(/node_modules[\\/](?:@([^\\/]+)[\\/])?([^\\/]+)[\\/]/)
+    const packageName = esmPackage ? (esmPackage[1] ? `@${esmPackage[1]}/${esmPackage[2]}` : esmPackage[2]) : 'a dependency'
+    add(`Jest reached an ES module in ${packageName} that its current setup did not transform. Allow that dependency through transformIgnorePatterns so the React Native Babel preset can process it.`, esmFile)
+  }
   if (/Foreign key constraint violated/i.test(text)) add('A test tried to save a record linked to something that is missing. Check the test data and the order records are created.')
   if (/Can't reach database server|ECONNREFUSED/i.test(text)) add('The tests could not connect to the database. Start it and check the database address in the test settings.')
   if (/No tests found|No tests to run/i.test(text)) add('The test runner could not find any tests. Check that the test file is in the right folder and uses a name Jest or Vitest recognizes.')

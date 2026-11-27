@@ -58,7 +58,10 @@ def api_request(server: str, path: str, token: str | None = None, payload: Any =
     method = "GET" if body is None else "PUT" if path.endswith("/progress") else "POST"
     request = urllib.request.Request(server.rstrip("/") + "/api" + path, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        # Free hosted backends can take close to a minute to wake from idle.
+        # Let the request survive that cold start rather than logging repeated
+        # runner disconnects while the test job remains queued.
+        with urllib.request.urlopen(request, timeout=90) as response:
             raw = response.read(2_000_000)
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:
@@ -225,8 +228,8 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
             root = core.selected_codebase_root(project, codebase)
             relative = str(payload.get("source_file", ""))
             source = core.project_file(root, relative)
-            if source.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(source.name):
-                raise ValueError("Choose a supported source file, not an existing test file.")
+            if source.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(source.name) or core.is_unit_test_config_file(source):
+                raise ValueError("Choose an application source file to test. Jest, Babel, Metro, and similar config files are helpers, not unit-test targets.")
             source_text = source.read_text(encoding="utf-8", errors="ignore")
             if len(source_text) > 12000:
                 raise ValueError("That file is too large for a low-cost draft (limit 12,000 characters).")
