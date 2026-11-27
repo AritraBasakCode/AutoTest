@@ -93,7 +93,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
     })
   } catch {
-    throw new Error('The AutoTest local runner is not responding. Restart the desktop app and try again.')
+    throw new Error(window.autotest
+      ? 'The AutoTest local runner is not responding. Restart the desktop app and try again.'
+      : 'Could not reach the AutoTest backend. Check the website API URL and the backend service status, then retry.')
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { detail?: string } | null
