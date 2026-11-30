@@ -384,6 +384,123 @@ def is_unit_test_config_file(path: Path) -> bool:
     return path.name.lower().startswith(UNIT_TEST_CONFIG_PREFIXES)
 
 
+JEST_DRAFT_TRANSFORM_SCRIPT = r'''const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { readConfigs } = require("jest-config");
+const { createScriptTransformer } = require("@jest/transform");
+(async () => {
+  let source = "";
+  for await (const chunk of process.stdin) source += chunk;
+  const file = path.resolve(process.argv[1]);
+  const { configs } = await readConfigs({}, [process.cwd()]);
+  if (!configs.length) throw new Error("Jest did not resolve a project configuration.");
+  const matching = configs.filter((item) => {
+    const root = path.resolve(item.rootDir);
+    return file === root || file.startsWith(root + path.sep);
+  }).sort((left, right) => path.resolve(right.rootDir).length - path.resolve(left.rootDir).length);
+  const config = { ...(matching[0] || configs[0]), cache: false, cacheDirectory: os.tmpdir() };
+  const transformer = await createScriptTransformer(config);
+  await transformer.transformSourceAsync(file, source, {
+    instrument: false,
+    supportsDynamicImport: true,
+    supportsExportNamespaceFrom: true,
+    supportsStaticESM: false,
+    supportsTopLevelAwait: false,
+  });
+  process.stdout.write(JSON.stringify({ status: "passed" }));
+})().catch((error) => {
+  process.stderr.write(String(error && error.stack || error));
+  process.exitCode = 1;
+});
+'''
+
+ESBUILD_DRAFT_TRANSFORM_SCRIPT = r'''const esbuild = require("esbuild");
+let source = "";
+(async () => {
+  for await (const chunk of process.stdin) source += chunk;
+  const extension = process.argv[2].toLowerCase();
+  const loader = extension === ".tsx" ? "tsx" : extension === ".ts" || extension === ".mts" || extension === ".cts" ? "ts" : extension === ".jsx" ? "jsx" : "js";
+  await esbuild.transform(source, { loader, sourcefile: "autotest-generated-test" + extension });
+  process.stdout.write(JSON.stringify({ status: "passed" }));
+})().catch((error) => {
+  process.stderr.write(String(error && error.stack || error));
+  process.exitCode = 1;
+});
+'''
+
+
+def validate_generated_test_source(root: Path, relative_path: str, content: str, framework: str) -> dict[str, str]:
+    """Transform a draft with the project's test toolchain without executing it or writing files."""
+    suffix = Path(relative_path).suffix.lower()
+    if suffix == ".swift":
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            return {"status": "not_run", "validator": "Swift compiler unavailable", "message": "The draft is shown for review, but Swift syntax could not be checked on this device. Run swift test on a Mac with Xcode/Swift installed to verify it."}
+        try:
+            result = subprocess.run([swiftc, "-parse", "-"], cwd=str(root), input=content, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"status": "not_run", "validator": "swiftc -parse", "message": f"Swift syntax check could not run: {exc}. Run swift test to verify the draft."}
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip()[-3500:]
+            raise HTTPException(422, f"Generated Swift draft did not pass the Swift syntax check, so it was not saved. Fix or regenerate it.\n{detail}")
+        return {"status": "passed", "validator": "Swift syntax", "message": "Swift syntax passed. This does not type-check the target module or run the tests; run swift test to verify behavior."}
+
+    if framework not in {"Jest", "Vitest"}:
+        return {"status": "not_run", "validator": "Project test transformer unavailable", "message": "No supported JavaScript test transformer was detected. Review the draft and run the project's configured test command after saving."}
+    node = shutil.which("node")
+    if not node:
+        return {"status": "not_run", "validator": "Node.js unavailable", "message": "The draft is shown for review, but this device cannot run the project's JavaScript transformer. Install Node.js and project dependencies, then regenerate to validate it."}
+    script = JEST_DRAFT_TRANSFORM_SCRIPT if framework == "Jest" else ESBUILD_DRAFT_TRANSFORM_SCRIPT
+    args = [node, "-e", script, str((root / relative_path).resolve())] if framework == "Jest" else [node, "-e", script, suffix]
+    try:
+        result = subprocess.run(args, cwd=str(root), input=content, capture_output=True, text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "The project's test transformer took too long to validate this draft. No file was saved; retry after checking the Jest/Vitest configuration.") from exc
+    except OSError as exc:
+        return {"status": "not_run", "validator": f"{framework} transformer", "message": f"The project's test transformer could not start: {exc}. The draft still needs to be run by the project test command."}
+    if result.returncode:
+        raw_detail = (result.stderr or result.stdout).strip()
+        detail = raw_detail[-4500:]
+        missing_transformer = any(message in raw_detail for message in ("Cannot find module 'jest-config'", 'Cannot find module "jest-config"', "Cannot find module '@jest/transform'", 'Cannot find module "@jest/transform"', "Cannot find module 'esbuild'", 'Cannot find module "esbuild"'))
+        if missing_transformer:
+            return {"status": "not_run", "validator": f"{framework} transformer unavailable", "message": f"The draft is shown for review, but {framework} dependencies are not installed in this codebase yet. Install dependencies, then regenerate to validate it."}
+        invalid_mock_name = re.search(r"Invalid variable access:\s*([A-Za-z_$][\w$]*)", raw_detail)
+        if framework == "Jest" and (re.search(r"module factory of [`']?jest\.mock\(\)[`']? is not allowed", raw_detail, re.IGNORECASE) or invalid_mock_name):
+            name = f" “{invalid_mock_name.group(1)}”" if invalid_mock_name else " a value"
+            raise HTTPException(422, f"Generated draft was not saved: its jest.mock factory references{name} from outside the factory. Move that require inside the mock factory, then generate again.")
+        raise HTTPException(422, f"Generated test did not pass this project's {framework} transform check, so it was not saved. Fix or regenerate the draft.\n{detail}")
+    if framework == "Jest":
+        message = "Passed this project's Jest/Babel transform, including syntax and jest.mock hoisting checks. The test itself has not been executed; run the unit-test command to verify imports and behavior."
+        validator = "Jest project transformer"
+    else:
+        message = "Passed JavaScript/TypeScript syntax validation. Vitest plugins and test behavior have not been executed; run the unit-test command to verify the draft."
+        validator = "esbuild syntax check"
+    return {"status": "passed", "validator": validator, "message": message}
+
+
+def detected_unit_test_framework(root: Path) -> str | None:
+    package_file = root / "package.json"
+    try:
+        package = json.loads(package_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        package = {}
+    dependencies = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+    if "jest" in dependencies or any(root.glob("jest.config.*")) or isinstance(package.get("jest"), dict):
+        return "Jest"
+    if "vitest" in dependencies or any(root.glob("vitest.config.*")):
+        return "Vitest"
+    return None
+
+
+def compact_jest_settings(package: dict[str, object]) -> dict[str, object] | None:
+    settings = package.get("jest")
+    if not isinstance(settings, dict):
+        return None
+    relevant = {"preset", "testEnvironment", "transform", "transformIgnorePatterns", "setupFiles", "setupFilesAfterEnv", "moduleNameMapper", "testMatch", "testRegex"}
+    return {key: settings[key] for key in relevant if key in settings}
+
+
 def analyze_project(root: Path) -> dict[str, object]:
     package_file = root / "package.json"
     swift_package = (root / "Package.swift").is_file()
@@ -1653,7 +1770,7 @@ async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type:
     raise HTTPException(504, "The local runner did not respond in time. Make sure its terminal is still running the runner polling command, then retry.")
 
 
-async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateTestsRequest) -> dict[str, str]:
+async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateTestsRequest) -> dict[str, object]:
     context = await queue_runner_task(project, "read-unit-context", {"source_file": payload.source_file, "codebase": payload.codebase}, timeout=180)
     source_text = str(context.get("source_text", ""))
     relative = str(context.get("source_file", payload.source_file))
@@ -1688,8 +1805,8 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         extension = ".tsx" if suffix in {".tsx", ".jsx"} else ".ts" if suffix in {".ts", ".mts", ".cts"} else ".js"
         output_dir = Path(str(examples[0].get("path"))).parent.as_posix() if examples and isinstance(examples[0], dict) else "src/tests"
         relative_import = os.path.relpath(Path(relative).with_suffix(""), Path(output_dir)).replace("\\", "/")
-        compact = {"name": package.get("name"), "type": package.get("type"), "scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
-        prompt = f'''Generate one runnable {framework} unit test for the supplied source. Use only APIs and behavior shown. Match supplied examples/config; add normal/error/boundary assertions. No network access, invented exports, skipped tests, TODOs, or production changes. Return JSON only: {{"content":"complete test source"}}. Keep it focused.\nProject settings:\n{json.dumps(compact, separators=(',', ':'))}\nTest configuration:\n{config_text or 'None detected.'}\nExisting test examples:\n{existing or 'None found.'}\nSource path: {relative}\nSuggested relative import: {relative_import}\nSource code:\n{source_text}\nThe test must actually contain assertions and must not claim execution.'''
+        compact = {"name": package.get("name"), "type": package.get("type"), "react_native": "react-native" in dependencies, "scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "jest_settings": compact_jest_settings(package), "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
+        prompt = f'''Generate one runnable {framework} unit test for the supplied source. Use only APIs and behavior shown. Match supplied examples/config; add normal/error/boundary assertions. No network access, invented exports, skipped tests, TODOs, or production changes. For Jest, every jest.mock factory must be self-contained: do not reference imports or variables declared outside that factory (Jest hoists these calls); require dependencies inside the factory or use a local mock component. For React Native, mock native-only providers and modules in a Jest-safe way and follow the project's existing setup. Use valid JavaScript/TypeScript/JSX syntax. Return JSON only: {{"content":"complete test source"}}. Keep it focused.\nProject settings:\n{json.dumps(compact, separators=(',', ':'))}\nTest configuration:\n{config_text or 'None detected.'}\nExisting test examples:\n{existing or 'None found.'}\nSource path: {relative}\nSuggested relative import: {relative_import}\nSource code:\n{source_text}\nThe test must actually contain assertions and must not claim execution.'''
     result = parse_model_json(await asyncio.to_thread(unit_json, prompt, 2400))
     content = str(result.get("content", "")).strip()
     has_case = (re.search(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(", content) is not None or "@Test" in content) if swift_source else re.search(r"\b(?:it|test)(?:\.each)?\s*\(", content) is not None
@@ -1709,7 +1826,8 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         filename = f"{stem}.autotest-{version}{marker}"
         candidate = f"{output_dir}/{filename}"
         version += 1
-    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase}
+    validation = await queue_runner_task(project, "validate-generated-test", {"file_path": candidate, "content": content, "codebase": payload.codebase, "framework": "Swift Package Testing" if swift_source else framework}, timeout=90)
+    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
 
 
 async def generate_e2e_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateE2ETestsRequest) -> dict[str, str]:
@@ -1759,7 +1877,7 @@ async def setup_tests(project_id: str) -> dict[str, object]:
 
 
 @app.post("/api/projects/{project_id}/generate-unit-tests")
-async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) -> dict[str, str]:
+async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) -> dict[str, object]:
     project = get_project(project_id)
     if project["source_type"] == "targets":
         raise HTTPException(422, "Connect source code before generating unit tests.")
@@ -1834,8 +1952,8 @@ Existing tests:\n{"".join(existing_tests)}'''
             raise HTTPException(422, "AutoTest can draft runnable JavaScript/TypeScript tests for Jest or Vitest projects. Add one of those test frameworks, then retry.")
         test_extension = ".tsx" if source.suffix.lower() in {".tsx", ".jsx"} else ".ts" if source.suffix.lower() in {".ts", ".mts", ".cts"} else ".js"
         relative_import = os.path.relpath(source.with_suffix(""), root / output_dir).replace("\\", "/")
-        compact_package = {"name": package.get("name"), "type": package.get("type"), "test_scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
-        prompt = f'''Generate ONE runnable {framework} unit test for the supplied source module. Use only APIs and behaviors shown in the source. Match the supplied test example/config, include a few meaningful normal/error/boundary assertions, and avoid network access, invented exports, skipped tests, TODOs, and production changes. Use the suggested relative import. Return JSON only: {{"content":"complete test source"}}. Keep it focused and short.
+        compact_package = {"name": package.get("name"), "type": package.get("type"), "react_native": "react-native" in dependencies, "test_scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "jest_settings": compact_jest_settings(package), "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
+        prompt = f'''Generate ONE runnable {framework} unit test for the supplied source module. Use only APIs and behaviors shown in the source. Match the supplied test example/config, include a few meaningful normal/error/boundary assertions, and avoid network access, invented exports, skipped tests, TODOs, and production changes. Use the suggested relative import. For Jest, every jest.mock factory must be self-contained: never reference imports or variables declared outside the factory (Jest hoists these calls); require dependencies inside the factory or use a local mock component. For React Native, mock native-only providers and modules in a Jest-safe way and follow the project's existing setup. Use valid JavaScript/TypeScript/JSX syntax. Return JSON only: {{"content":"complete test source"}}. Keep it focused and short.
 
 Relevant package settings:\n{json.dumps(compact_package, separators=(",", ":"))}
 Test configuration examples:\n{"".join(test_config_examples) if test_config_examples else "No separate test configuration file was detected."}
@@ -1872,7 +1990,9 @@ Important: do not claim the generated test has been executed. The user will revi
     while (destination_dir / filename).exists():
         filename = f"{filename_stem}.autotest-{version}{suffix}"
         version += 1
-    return {"file_path": f"{output_dir}/{filename}", "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase}
+    relative_test_path = f"{output_dir}/{filename}"
+    validation = await asyncio.to_thread(validate_generated_test_source, root, relative_test_path, content, "Swift Package Testing" if swift_source else framework)
+    return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
 
 
 @app.post("/api/projects/{project_id}/generate-e2e-tests")
@@ -1953,6 +2073,15 @@ async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest
         raise HTTPException(422, "The generated test path cannot contain relative path traversal.")
     is_e2e = bool(e2e_test_path)
     codebase = "frontend" if is_e2e else payload.codebase
+    if unit_test_path and not is_e2e and Path(payload.file_path).suffix.lower() != ".swift":
+        root = selected_codebase_root(project, codebase)
+        framework = detected_unit_test_framework(root)
+        if framework:
+            validation_payload = {"file_path": payload.file_path, "content": payload.content, "codebase": codebase, "framework": framework}
+            if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
+                await queue_runner_task(project, "validate-generated-test", validation_payload, timeout=90)
+            else:
+                await asyncio.to_thread(validate_generated_test_source, root, payload.file_path, payload.content, framework)
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
         await queue_runner_task(project, "write-generated-test", {"file_path": payload.file_path, "content": payload.content, "codebase": codebase}, timeout=180)
         return {"file_path": payload.file_path, "status": "saved"}

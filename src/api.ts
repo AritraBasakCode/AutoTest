@@ -79,7 +79,7 @@ export type CodebaseAnalysis = {
 
 export type ProjectAnalysis = CodebaseAnalysis & { codebases?: Partial<Record<'frontend' | 'backend' | 'single', CodebaseAnalysis>> }
 
-export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single' }
+export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single'; validation?: { status: 'passed' | 'not_run'; validator: string; message: string } }
 
 const configuredApiRoot = import.meta.env.VITE_API_URL?.trim()
 const API_ROOT = configuredApiRoot || (window.autotest ? 'http://127.0.0.1:8765/api' : '/api')

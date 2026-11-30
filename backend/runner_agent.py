@@ -274,6 +274,19 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
                 if len(contexts) >= 6 or sum(map(len, contexts)) >= 18000:
                     break
             result = {"package_text": package_text, "context": "".join(contexts), "occupied": [p.name for p in (root / "tests" / "e2e").glob("*.spec.ts")] if (root / "tests" / "e2e").is_dir() else []}
+        elif task_type == "validate-generated-test":
+            codebase = str(payload.get("codebase", "single"))
+            root = core.selected_codebase_root(project, codebase)
+            framework = str(payload.get("framework", ""))
+            if framework not in {"Jest", "Vitest", "Swift Package Testing"}:
+                framework = core.detected_unit_test_framework(root) or ""
+            validation = core.validate_generated_test_source(
+                root,
+                str(payload.get("file_path", "")),
+                str(payload.get("content", "")),
+                framework,
+            )
+            result = {"validation": validation}
         elif task_type == "write-generated-test":
             codebase = "frontend" if str(payload.get("file_path", "")).startswith("tests/e2e/") else str(payload.get("codebase", "single"))
             root = core.selected_codebase_root(project, codebase)
