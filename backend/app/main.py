@@ -238,8 +238,10 @@ def initialize_db() -> None:
                 kind TEXT NOT NULL, status TEXT NOT NULL, command TEXT NOT NULL,
                 started_at TEXT NOT NULL, finished_at TEXT, exit_code INTEGER,
                 codebase TEXT NOT NULL DEFAULT 'single',
+                test_files_json TEXT NOT NULL DEFAULT '[]',
                 output TEXT NOT NULL DEFAULT '', error TEXT
             )""")
+            db.execute("ALTER TABLE runs ADD COLUMN IF NOT EXISTS test_files_json TEXT NOT NULL DEFAULT '[]'")
             db.execute("CREATE INDEX IF NOT EXISTS runs_project_started ON runs(project_id, started_at DESC)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_project ON runs(project_id) WHERE status IN ('queued','running')")
             db.execute("CREATE INDEX IF NOT EXISTS projects_owner_created ON projects(owner_id, created_at DESC)")
@@ -301,6 +303,7 @@ def initialize_db() -> None:
             finished_at TEXT,
             exit_code INTEGER,
             codebase TEXT NOT NULL DEFAULT 'single',
+            test_files_json TEXT NOT NULL DEFAULT '[]',
             output TEXT NOT NULL DEFAULT '',
             error TEXT
         );
@@ -331,6 +334,8 @@ def initialize_db() -> None:
         run_columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)").fetchall()}
         if "codebase" not in run_columns:
             db.execute("ALTER TABLE runs ADD COLUMN codebase TEXT NOT NULL DEFAULT 'single'")
+        if "test_files_json" not in run_columns:
+            db.execute("ALTER TABLE runs ADD COLUMN test_files_json TEXT NOT NULL DEFAULT '[]'")
         # This is a single-user desktop workspace. Preserve projects from older
         # local/web builds by bringing them into the local workspace.
         db.execute("UPDATE projects SET owner_id=?", ("local",))
@@ -703,6 +708,12 @@ async function walk(directory) {
   }
 }
 await walk(process.cwd());
+const requested = process.argv.slice(2).map((file) => file.replaceAll("\\\\", "/"));
+const selectedTests = requested.length ? tests.filter((file) => requested.includes(relative(process.cwd(), file).replaceAll("\\\\", "/"))) : tests;
+if (requested.length && !selectedTests.length) {
+  console.error("AutoTest AI: none of the selected test files were found. Refresh project analysis and select detected files.");
+  process.exit(1);
+}
 if (!tests.length) {
   console.error("AutoTest AI: no unit test files were found. Add a *.test.js or *.spec.js file before running unit tests.");
   process.exit(1);
@@ -712,7 +723,7 @@ if (unsupportedTypeScript) {
   console.error("AutoTest AI: TypeScript test files need Vitest, Jest, or another TypeScript-aware runner. Install one and add its test script.");
   process.exit(1);
 }
-const result = spawnSync(process.execPath, ["--test", ...tests.map((file) => relative(process.cwd(), file))], { stdio: "inherit" });
+const result = spawnSync(process.execPath, ["--test", ...selectedTests.map((file) => relative(process.cwd(), file))], { stdio: "inherit" });
 process.exit(result.status ?? 1);
 '''
 
@@ -892,6 +903,7 @@ class RunCreate(BaseModel):
     kind: Literal["unit", "e2e", "security"]
     codebase: Literal["frontend", "backend", "single"] = "single"
     confirm_security_scope: bool = False
+    test_files: list[str] = Field(default_factory=list, max_length=200)
 
 
 class ExplainRequest(BaseModel):
@@ -1275,7 +1287,7 @@ def playwright_browser_command(manager: str) -> list[str]:
     return [manager, *args]
 
 
-def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_security_scope: bool, codebase: str = "single", update_project_record: bool = True) -> tuple[list[str], str, Path]:
+def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_security_scope: bool, codebase: str = "single", update_project_record: bool = True, test_files: list[str] | None = None) -> tuple[list[str], str, Path]:
     frontend_root = project["frontend_root"] or project["root"]
     backend_root = project["backend_root"] or project["root"]
     selected_root = Path(backend_root if codebase == "backend" else frontend_root if codebase == "frontend" else project["root"])
@@ -1288,10 +1300,14 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
             raise HTTPException(422, "This URL-only project has no source code for unit tests. Connect a GitHub repository to run unit tests.")
         manager, _ = inspect_project(root)
         if manager == "swiftpm":
+            if test_files:
+                raise HTTPException(422, "File-by-file selection is available for Jest, Vitest, and Node.js tests. Swift Package tests run through their XCTest target.")
             if shutil.which("swift") is None:
                 raise HTTPException(424, "Swift is not installed or is not on PATH. Install the Swift toolchain before running Swift Package tests.")
             return ["swift", "test"], f"swift test ({root})", root
         if manager == "xcode":
+            if test_files:
+                raise HTTPException(422, "File-by-file selection is not supported by this Xcode test target. Run the XCTest target as a suite.")
             if os.name == "nt":
                 raise HTTPException(424, "Native iOS XCTest requires macOS with Xcode and xcodebuild; AutoTest is running on Windows. Use Jest for this React Native project's shared JavaScript/TypeScript code.")
             if not shutil.which("xcodebuild"):
@@ -1316,6 +1332,12 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
             raise HTTPException(422, "No unit test script found. Add test:unit, unit, or test to package.json.")
         manager = detect_manager(root)
         command, label = package_manager_command(manager, name)
+        if test_files:
+            discovered = set(analyze_project(root)["unit_test_files"])
+            if any(file not in discovered or Path(file).is_absolute() or ".." in Path(file).parts for file in test_files):
+                raise HTTPException(422, "Choose unit-test files from the detected list for the selected codebase.")
+            command.extend(["--", *test_files])
+            label += f" · {len(test_files)} selected test file(s)"
         return command, f"{label} ({codebase}: {root})", root
     if kind == "e2e":
         if project["backend_root"] and not project["frontend_root"]:
@@ -2262,13 +2284,20 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
             raise HTTPException(400, "Confirm that this security assessment is limited to this registered local codebase.")
         if payload.kind == "security" and not GEMINI_API_KEY:
             raise HTTPException(503, "The workspace administrator has not configured the team Gemini key on the server.")
-        label = f"Local runner · {payload.kind} ({payload.codebase})"
+        if payload.kind == "unit" and payload.test_files:
+            stored_analysis = json.loads(project["analysis_json"] or "{}")
+            selected_analysis = (stored_analysis.get("codebases") or {}).get(payload.codebase, stored_analysis)
+            discovered = set(selected_analysis.get("unit_test_files", []))
+            if not discovered or any(file not in discovered for file in payload.test_files):
+                raise HTTPException(422, "Choose unit-test files from the detected list for the selected codebase. Refresh project analysis if files changed.")
+        selection_note = f" · {len(payload.test_files)} selected test file(s)" if payload.kind == "unit" and payload.test_files else ""
+        label = f"Local runner · {payload.kind} ({payload.codebase}){selection_note}"
     else:
-        command, label, run_root = run_command(project, payload.kind, payload.confirm_security_scope, payload.codebase)
+        command, label, run_root = run_command(project, payload.kind, payload.confirm_security_scope, payload.codebase, test_files=payload.test_files)
     run_id = str(uuid.uuid4())
     with connect_db() as db:
         try:
-            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase) VALUES(?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase))
+            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase,test_files_json) VALUES(?,?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase, json.dumps(payload.test_files if payload.kind == "unit" else [])))
         except Exception as exc:
             if isinstance(exc, sqlite3.IntegrityError) or exc.__class__.__name__ == "UniqueViolation":
                 raise HTTPException(409, "A run is already active for this project.") from exc

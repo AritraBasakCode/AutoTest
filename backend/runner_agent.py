@@ -126,7 +126,8 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
     project["scripts_json"] = json.dumps(scripts)
     if job["kind"] == "security":
         core.AI_CONFIGS["security"]["api_key"] = "server-proxy"
-    command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False)
+    selected_test_files = json.loads(job.get("test_files_json") or "[]")
+    command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False, test_files=selected_test_files)
     print(f"Running {label}", flush=True)
     environment = {**os.environ}
     if job.get("frontend_url"):

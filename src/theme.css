@@ -158,6 +158,9 @@
 :root[data-theme="dark"] .runner-list { border-color:#39393f; }
 :root[data-theme="dark"] .runner-list h3,:root[data-theme="dark"] .runner-row b { color:#dedee3; }
 :root[data-theme="dark"] .runner-row { border-color:#34343a; }
+:root[data-theme="dark"] .unit-file-selection { background:#222226; border-color:#39393f; color:#c4c4cb; }
+:root[data-theme="dark"] .unit-file-selection summary { color:#e1e1e6; }
+:root[data-theme="dark"] .unit-file-selection p,:root[data-theme="dark"] .unit-file-list code { color:#a7a7af; }
 
 .theme-setting { display:flex; align-items:center; justify-content:space-between; gap:14px; margin:14px 0 17px; padding:12px 13px; border:1px solid #e8e8ed; border-radius:9px; background:transparent; }
 .theme-setting>div:first-child { display:flex; flex-direction:column; gap:4px; }

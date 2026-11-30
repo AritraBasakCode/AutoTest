@@ -39,6 +39,7 @@ function App() {
   const [activeNav, setActiveNav] = useState('Overview')
   const [activeKind, setActiveKind] = useState<KindFilter>('all')
   const [runCodebase, setRunCodebase] = useState<'frontend' | 'backend' | 'single'>('single')
+  const [selectedUnitTestFiles, setSelectedUnitTestFiles] = useState<string[]>([])
   const [notice, setNotice] = useState('')
   const [projectDialog, setProjectDialog] = useState(false)
   const [securityDialog, setSecurityDialog] = useState(false)
@@ -153,11 +154,14 @@ function App() {
     const currentProject = projects.find((item) => item.id === selectedId)
     const initialCodebase = currentProject?.frontend_root && currentProject?.backend_root ? 'frontend' : currentProject?.backend_root ? 'backend' : 'single'
     setRunCodebase(initialCodebase)
+    setSelectedUnitTestFiles([])
     setE2eBaseUrl(currentProject?.frontend_url ?? '')
     setSavedTestConfirmation('')
     setGeneratedE2eTest(null)
     setE2eUserFlow('')
   }, [selectedId])
+
+  useEffect(() => { setSelectedUnitTestFiles([]) }, [runCodebase])
 
   useEffect(() => {
     if (!notice) return
@@ -240,7 +244,8 @@ function App() {
     setBusy(true)
     try {
       const codebase = kind === 'e2e' ? 'frontend' : kind === 'security' ? 'single' : runCodebase
-      const run = await api.startRun(project.id, kind, confirmSecurityScope, codebase)
+      const testFiles = kind === 'unit' ? selectedUnitTestFiles : []
+      const run = await api.startRun(project.id, kind, confirmSecurityScope, codebase, testFiles)
       await loadRuns()
       setNotice(`${kind === 'security' ? 'Security assessment' : kind === 'e2e' ? 'E2E tests' : 'Unit tests'} queued`)
       setExpandedRun(run.id)
@@ -395,7 +400,7 @@ function App() {
     <main className="main-content">
       <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? 'online' : ''}`}><i/>{remoteRunnerMode ? (projectRunnerOnline ? 'Local runner online' : 'Local runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner offline')}</span><button className="icon-button" aria-label="Search runs" onClick={() => setNotice('Use the run type filters to find recent runs')}><Search size={17}/></button><button className="icon-button notification" aria-label="Notifications"><Bell size={17}/></button><div className="top-divider"/><button className="help-link" onClick={openSettings}><CircleHelp size={16}/> Settings</button></div></header>
       <div className="page-content">
-        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}><Play size={15} fill="currentColor"/> Run unit tests</button></div>
+        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}><Play size={15} fill="currentColor"/> Run {selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'unit tests'}</button></div>
 
         {project ? <>
           <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} test scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/><span>{remoteRunnerMode ? (projectRunnerOnline ? `Runner online · ${projectRunner?.os_name ?? 'device'}` : 'Runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner starting')}</span><span className="runtime-divider">·</span><span>{aiConfigs.e2e.configured ? 'E2E AI ready' : 'E2E provider needed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
@@ -405,7 +410,7 @@ function App() {
             <section className="test-generator"><div><b><Sparkles size={14}/> Generate E2E tests with {aiConfigs.e2e.model}</b><small>Describe a browser journey. The selected provider drafts a Playwright test for review; your app must be running at the URL.</small></div><div className="generator-controls"><input aria-label="Application URL for E2E test" type="url" placeholder="http://localhost:3000" value={e2eBaseUrl} onChange={(event) => setE2eBaseUrl(event.target.value)}/></div><textarea className="e2e-flow-input" aria-label="E2E user journey" placeholder="Example: Open the sign-in page, enter a valid username and password, submit, and verify the projects dashboard appears." value={e2eUserFlow} onChange={(event) => setE2eUserFlow(event.target.value)}/><div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eGenerationBusy || !e2eBaseUrl.trim() || e2eUserFlow.trim().length < 10 || !aiConfigs.e2e.configured} onClick={generateE2ETests}>{e2eGenerationBusy ? 'Generating…' : !aiConfigs.e2e.configured ? 'Set up E2E provider' : 'Generate E2E test'}</button>{!aiConfigs.e2e.configured && <button className="text-button" onClick={openSettings}>Configure E2E provider</button>}</div><small className="ai-data-note">Configure an E2E provider first. The journey and selected page/route source files are sent to that provider. Check the provider’s terms before sending private code. Test only apps you own or are authorized to test.</small>{generatedE2eTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedE2eTest.file_path}</b><span>{generatedE2eTest.model}</span></div><pre>{generatedE2eTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedE2eTest(null)}>Discard</button><button className="primary-button" onClick={saveGeneratedE2eTest}>Approve and save E2E test</button></div></div>}</section>
           </>}
           <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Sparkles size={17}/>} label="Unit-test draft model" value={aiConfigs.unit.configured ? 'Ready' : 'Setup'} change={aiConfigs.unit.model} note="Unit-test drafts" tone="orange" chart="security"/></section>
-          <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Runs the unit-test command configured by the project.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div><div className="test-cards">
+          <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Runs the unit-test command configured by the project.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div>{(selectedUnitAnalysis?.unit_test_files?.length ?? 0) > 0 && selectedUnitAnalysis?.package_manager !== 'swiftpm' && selectedUnitAnalysis?.package_manager !== 'xcode' && <details className="unit-file-selection"><summary>Select specific unit test files <span>{selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'All files will run'}</span></summary><p>Choose files to run only those tests. Leave all unchecked to run the full unit-test suite.</p><div className="unit-file-list">{selectedUnitAnalysis!.unit_test_files.map((path) => <label key={path}><input type="checkbox" checked={selectedUnitTestFiles.includes(path)} onChange={(event) => setSelectedUnitTestFiles((current) => event.target.checked ? [...current, path] : current.filter((file) => file !== path))}/><code title={path}>{path}</code></label>)}</div><button type="button" className="text-button" onClick={() => setSelectedUnitTestFiles([])}>Clear selection (run all)</button></details>}<div className="test-cards">
             <TestCard icon={<FlaskConical size={18}/>} tone="purple" title="Unit tests" tag="UNIT" detail="Runs the discovered script in the selected codebase." meta={selectedUnitScript ? `${selectedUnitAnalysis?.package_manager ?? project.manager} run ${selectedUnitScript}` : 'Add test:unit or test script'} disabled={!selectedUnitScript || activeRun || busy} onRun={() => startRun('unit')}/>
             <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs frontend Playwright tests; installs Playwright and Chromium on the first run if needed." meta={project.e2e_script ? `${project.manager} run ${project.e2e_script}` : analysis?.e2e_test_file_count ? 'First run configures Playwright + Chromium' : 'Generate or add an E2E spec first'} disabled={(!project.e2e_script && !(analysis?.e2e_test_file_count ?? 0)) || activeRun || busy} onRun={() => startRun('e2e')}/>
             <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security testing" tag={securityReady ? 'STRIX' : 'SETUP'} detail="Run a scoped Strix security assessment against the connected local repositories." meta={activeRun ? 'Another test run is active. Finish or cancel it first.' : busy ? 'Another app operation is in progress.' : !aiConfigs.security.configured ? 'Workspace Gemini key is not configured' : !securityRuntimeReady ? (remoteRunnerMode ? 'Connect an online runner with Strix and Docker' : 'Install Strix and start Docker') : `${aiConfigs.security.model} · up to ${securityBudget} per scan`} disabled={busy || activeRun} actionLabel={!aiConfigs.security.configured ? 'Configure' : !securityRuntimeReady ? 'Check setup' : 'Run'} onRun={() => { if (!aiConfigs.security.configured) void openSettings(); else if (!securityRuntimeReady) setNotice(remoteRunnerMode ? 'An online runner with Strix and Docker is required for security scans.' : 'Security scans need Strix and a running Docker Desktop.'); else setSecurityDialog(true) }}/>
@@ -511,12 +516,29 @@ function AIProviderEditor({ kind, title, config, busy, onChange, onSave }: AIPro
 
 function failureFindings(run: Run): { title: string; location?: string }[] {
   if (run.status !== 'failed') return []
-  const text = `${run.error ?? ''}\n${run.output}`
+  // Jest/Vitest output can include terminal color codes, which otherwise hide
+  // the failed test heading from the patterns below.
+  const text = `${run.error ?? ''}\n${run.output}`.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
   const findings: { title: string; location?: string }[] = []
   const seen = new Set<string>()
   const add = (title: string, location?: string) => {
     const key = `${title}|${location ?? ''}`
     if (!seen.has(key)) { seen.add(key); findings.push({ title, location }) }
+  }
+  const failedSuite = text.match(/^\s*FAIL\s+(.+?\.(?:test|spec)\.[jt]sx?)\b/im)?.[1]?.trim()
+  const failedTests = [...text.matchAll(/^\s*●\s+(?!Test suite failed to run)(.+?)\s*$/gm)]
+  for (const match of failedTests) {
+    const testName = match[1].replace(/\s+›\s+/g, ' › ').trim()
+    if (testName) add(`Failed test: ${testName}`, failedSuite)
+  }
+  // Vitest reports a failing test with a `❯` marker. Keep the test name and
+  // its file together so users can identify the failing part at a glance.
+  if (!failedTests.length) {
+    const vitestFailure = text.match(/^\s*❯\s+(.+?\.(?:test|spec)\.[jt]sx?)\s*>\s*(.+?)\s*$/m)
+    if (vitestFailure) add(`Failed test: ${vitestFailure[2].replace(/\s*>\s*/g, ' › ').trim()}`, vitestFailure[1].trim())
+  }
+  if (/Test suite failed to run/i.test(text) && failedSuite) {
+    add(`Test suite could not start: ${failedSuite}`, failedSuite)
   }
   for (const line of text.split(/\r?\n/)) {
     const ts = line.match(/^\s*(.+?):(\d+):(\d+)\s+-\s+error\s+(TS\d+):\s*(.*)$/)

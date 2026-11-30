@@ -125,8 +125,8 @@ export const api = {
   addGitHubProject: (url: string, frontendUrl: string, backendUrl: string) => request<Project>('/projects/github', { method: 'POST', body: JSON.stringify({ url, frontend_url: frontendUrl || null, backend_url: backendUrl || null }) }),
   removeProject: (id: string) => request<{ status: string }>(`/projects/${id}`, { method: 'DELETE' }),
   runs: (projectId: string) => request<Run[]>(`/projects/${projectId}/runs`),
-  startRun: (projectId: string, kind: Run['kind'], confirmSecurityScope = false, codebase: 'frontend' | 'backend' | 'single' = 'single') => request<Run>(`/projects/${projectId}/runs`, {
-    method: 'POST', body: JSON.stringify({ kind, confirm_security_scope: confirmSecurityScope, codebase }),
+  startRun: (projectId: string, kind: Run['kind'], confirmSecurityScope = false, codebase: 'frontend' | 'backend' | 'single' = 'single', testFiles: string[] = []) => request<Run>(`/projects/${projectId}/runs`, {
+    method: 'POST', body: JSON.stringify({ kind, confirm_security_scope: confirmSecurityScope, codebase, test_files: testFiles }),
   }),
   cancelRun: (runId: string) => request<{ status: string }>(`/runs/${runId}/cancel`, { method: 'POST' }),
   explain: (input: { command: string; output: string; status: Run['status'] }) => request<{ model: string; explanation: string }>('/ai/explain', { method: 'POST', body: JSON.stringify(input) }),
