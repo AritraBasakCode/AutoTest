@@ -1,6 +1,6 @@
 # AutoTest AI for Windows
 
-AutoTest AI is a Windows desktop app for organizing local projects, analyzing JavaScript/TypeScript, React Native, Swift Package, and Xcode source trees, drafting unit tests with Nemotron via OpenRouter, running project unit scripts and Playwright browser E2E suites, performing scoped Strix security assessments, and viewing run history. Nemotron is also used for plain-language failure explanations. It uses a bundled local Python API; you do not open a browser or start a separate backend terminal.
+AutoTest AI is a Windows desktop app and hosted web workspace for organizing local projects, analyzing JavaScript/TypeScript, React Native, Swift Package, and Xcode source trees, drafting unit tests with Nemotron via OpenRouter, running project unit scripts and Playwright browser E2E suites, performing scoped Strix security assessments, and viewing run history. In desktop mode it uses a bundled local Python API. In hosted mode it uses the web backend and a connected local runner to access project folders and execute tests on the developer's device.
 
 ## What stays on each machine
 
@@ -38,10 +38,18 @@ For frontend-only iteration, `npm run dev` still serves the Vite page, but the s
 1. Choose **Connect project**. Add a single folder or use the native folder picker to select separate frontend and backend folders. Supported roots contain `package.json`, `Package.swift`, or an Xcode project/workspace.
 2. AutoTest inspects scripts, dependencies, source files, test files, frameworks, native platform folders, and Playwright configuration for each codebase.
 3. Choose **Analyze & generate scripts** to add missing runner commands where the project already has a supported test framework. It preserves existing scripts and checks/install missing declared npm dependencies on first run.
-4. Unit runs execute the selected codebase's test script. E2E runs execute Playwright from the frontend folder; AutoTest sets up `@playwright/test` and Chromium when needed. Start the app under test yourself and enter its URL in the E2E test generator.
+4. For unit tests, optionally open **Select specific unit test files** above the test cards, then check the files you want to run. Leave every file unchecked to run the full unit-test suite. AutoTest passes selected paths to the codebase's configured test command. E2E runs execute Playwright from the frontend folder; AutoTest sets up `@playwright/test` and Chromium when needed. Start the app under test yourself and enter its URL in the E2E test generator.
 5. Expand a run to inspect command, output, status, and exit code. Results are stored in local SQLite.
 
 Failed runs show detected TypeScript/Jest/Prisma failure categories and source locations alongside raw output. **Export PDF report** saves the selected project's run history, results, detected locations, and captured output as a printable PDF.
+
+### Select unit-test files
+
+The selector lists detected test files from the currently selected codebase, including files nested under `tests/`, `__tests__/`, and other project folders. Paths are shown relative to that codebase root. Choose one or more files to run only that subset; **Clear selection (run all)** restores the full-suite run. The selection resets when you change projects or switch between frontend and backend codebases.
+
+AutoTest refreshes the list when a project is opened and after a generated test is saved. If you add, move, or delete test files manually while the project page is already open, reload the page or switch to another project and back to refresh analysis.
+
+In hosted mode, the web backend asks the connected runner to scan the current checkout. If the runner reports `Unsupported runner task: analyze-project`, update it to a release that includes the project-analysis task and keep it running. Until then, AutoTest falls back to its last saved analysis so the test-generation and validation controls remain available; the displayed file list may be out of date. Before running, AutoTest checks selected paths against test files it detects in the connected codebase.
 
 For GitHub, connect a public repository URL. AutoTest shallow-clones it into the local data folder. GitHub private repositories and selecting subfolders inside a monorepo are not supported yet.
 
@@ -53,7 +61,7 @@ Unit-test generation and failed-run explanations use the team OpenRouter key wit
 
 Security assessments use Strix in quick mode and require an explicit scope confirmation, Docker Desktop, Strix on PATH, and the user's Gemini API key. AutoTest passes Gemini credentials only to the Strix scan process. The default maximum model spend is $1.00 per scan; set AUTOTEST_STRIX_MAX_BUDGET_USD in the local settings .env file (allowed range: $0.25–$5.00; restart AutoTest for changes to take effect). Strix may stop early once the maximum is reached, so a capped scan can be incomplete. Scans are limited to connected source folders (plus the registered backend URL for React Native) and must only target systems the user owns or is authorized to test. Standard Gemini 3.8 Flash may refuse security-agent requests; Gemini Flash Cyber access is restricted to approved Fairwind partners.
 
-For a product split into separate Castrova-style repositories (backend, app, website), connect and scan each repository separately unless the app project is registered with multiple local roots. The security spend cap applies to the whole Strix scan, including all targets passed in that scan.
+For hosted Supabase deployments, also apply `supabase/migrations/202611300001_selected_unit_test_files.sql` after the existing migrations. It adds the per-run selection field used to preserve chosen unit-test files in run history. For a product split into separate Castrova-style repositories (backend, app, website), connect and scan each repository separately unless the app project is registered with multiple local roots. The security spend cap applies to the whole Strix scan, including all targets passed in that scan.
 
 ## Development notes
 

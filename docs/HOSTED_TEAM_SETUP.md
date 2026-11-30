@@ -10,7 +10,7 @@
 ## Supabase and backend secrets
 
 1. Create a Supabase project. In **Project Settings → API**, copy the project URL and publishable key for the browser. Copy the project URL and a publishable key for backend JWT validation too.
-2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, then `202611250002_runner_tasks.sql`. The second migration safely adds the runner task queue to an existing deployment.
+2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, then `202611300001_selected_unit_test_files.sql`. The second migration adds the runner task queue; the third adds storage for selected unit-test files in run history.
 3. In Supabase Auth, configure allowed site URLs and redirect URLs for the hosted app. Turn off public sign-ups if only invited teammates should join; invite them from the Supabase dashboard.
 4. Deploy `backend.app.main:app` with `uvicorn` on a Python host. Set these secrets/environment values in that host's secret manager:
    - `AUTOTEST_DEPLOYMENT=web`
@@ -84,7 +84,7 @@ For each teammate/device:
    ```
 
    The runner must stay running and online while jobs are queued. Close it to pause that device; restart the same command to resume.
-6. Select the project in the web app and run Unit or E2E tests. JavaScript tests need Node.js and a package manager on the runner. E2E tests may install Playwright and Chromium in the checkout on first run. Swift Package/Xcode tests need macOS with Swift/Xcode. Security scans additionally need Strix and Docker on that runner; model requests use the backend's bounded Gemini proxy.
+6. Select the project in the web app and run Unit or E2E tests. For supported JavaScript test runners, open **Select specific unit test files** and check files to run only that subset; leave the selection empty to run all unit tests. JavaScript tests need Node.js and a package manager on the runner. E2E tests may install Playwright and Chromium in the checkout on first run. Swift Package/Xcode tests need macOS with Swift/Xcode. Security scans additionally need Strix and Docker on that runner; model requests use the backend's bounded Gemini proxy.
 
 Private GitHub repositories are not cloned by the current runner command. Clone them using a separately authenticated Git client, then register the resulting folder with `autotest-runner add`.
 
@@ -94,4 +94,5 @@ Private GitHub repositories are not cloned by the current runner command. Clone 
 - Revoking a runner invalidates its device token. Pairing codes are single-use and expire after ten minutes.
 - Run outputs are stored in the shared database. Configure retention, Postgres backups, API rate limits, HTTPS, and account access before inviting the whole team.
 - When `AUTOTEST_WORKSPACE_ID` is set, all authenticated Supabase users in that deployment share one workspace and its projects, runs, logs, and runners. Supabase Auth becomes the membership gate, so disable public sign-ups and invite only teammates. This mode currently has no per-member roles; every invited member can see and manage the shared workspace.
-- Hosted analysis uses metadata produced by the runner. Automatic test-script setup and source/E2E test drafting now run as runner file-operation jobs: the runner reads only requested source context, Gemini is called by the backend, and approved test drafts are written by the runner.
+- Hosted analysis and file discovery are performed by the runner against the current checkout. Automatic test-script setup and source/E2E test drafting run as runner file-operation jobs: the runner reads only requested source context, the backend calls the configured AI provider, and approved test drafts are written by the runner.
+- The current runner also supports refreshing project analysis on demand. If an older runner reports `Unsupported runner task: analyze-project`, update it to the latest published release; until then, the app may show its previously saved test-file list.
