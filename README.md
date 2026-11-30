@@ -33,6 +33,59 @@ The installer appears in `release/`. Share that installer with teammates. They n
 
 For frontend-only iteration, `npm run dev` still serves the Vite page, but the supported user workflow is the Windows desktop app.
 
+## Use the hosted web app and pair a local runner
+
+Each teammate signs in to the hosted web app, then pairs a runner on the computer that contains the project folders. The browser manages projects and displays results; the runner reads local files and executes tests on that computer.
+
+1. Open the web app URL. Sign in with the account invited by the workspace owner. On first use, open the invitation email, set a password, and then sign in.
+2. In the web app, choose **Connect project**. Select **Create pairing code** and leave this window open. The code is single-use and expires after 10 minutes.
+3. Download the runner for the computer's operating system from the [AutoTest AI GitHub Releases](https://github.com/AritraBasakCode/AutoTest/releases). If there is no suitable release yet, the workspace owner must publish one from the runner build workflow. On the computer that has the project checkout, install Node.js and Git for JavaScript projects; native Swift/Xcode tests require macOS with Xcode.
+4. Open PowerShell (Windows) or Terminal (macOS/Linux) in the folder containing the downloaded runner. Use the backend API origin shown by the workspace owner for `--server`—not a separate static-site URL and not a URL ending in `/api`.
+
+   **Windows PowerShell:**
+
+   ```powershell
+   .\autotest-runner-windows.exe connect --server "https://<your-render-backend-host>" --code "<pairing-code>"
+   ```
+
+   **macOS:**
+
+   ```sh
+   chmod +x ./autotest-runner-macos
+   ./autotest-runner-macos connect --server "https://<your-backend-host>" --code "<pairing-code>"
+   ```
+
+   **Linux:**
+
+   ```sh
+   chmod +x ./autotest-runner-linux
+   ./autotest-runner-linux connect --server "https://<your-backend-host>" --code "<pairing-code>"
+   ```
+
+5. Register the project folder. For one repository, run:
+
+   ```powershell
+   .\autotest-runner-windows.exe add "D:\path\to\project"
+   ```
+
+   For separate frontend/app and backend folders, run:
+
+   ```powershell
+   .\autotest-runner-windows.exe add --frontend "D:\path\to\frontend-or-app" --backend "D:\path\to\backend"
+   ```
+
+   Replace the Windows paths and executable with the actual paths and runner name for your OS. If tests require running services, add `--frontend-url "http://localhost:3000"` and/or `--backend-url "http://localhost:8000"` to the `add` command.
+6. Start the runner and keep this terminal open while you use AutoTest:
+
+   ```powershell
+   .\autotest-runner-windows.exe run
+   ```
+
+   On macOS/Linux, use `./autotest-runner-macos run` or `./autotest-runner-linux run`. The web app should now show the runner as online and the registered project. The runner stores its pairing token in the user's app configuration folder, so you normally pair only once per device.
+7. Select the project in the web app. For unit tests, open **Select specific unit test files** and check the files to run, or leave them unchecked to run the whole unit-test suite. Then choose **Run unit tests**. Expand the run in **Test runs** to see the output and failure details.
+
+When updating an existing runner, stop its polling command, replace the executable with the newly published release for that OS, and start `run` again. A runner that prints `Unsupported runner task: analyze-project` needs an updated release before it can refresh the test-file list from the checkout.
+
 ## Connect and test projects
 
 1. Choose **Connect project**. Add a single folder or use the native folder picker to select separate frontend and backend folders. Supported roots contain `package.json`, `Package.swift`, or an Xcode project/workspace.
