@@ -493,6 +493,19 @@ def detected_unit_test_framework(root: Path) -> str | None:
     return None
 
 
+def runner_cannot_validate_generated_test(error: HTTPException) -> bool:
+    detail = str(error.detail).lower()
+    return "unsupported runner task" in detail and "validate-generated-test" in detail
+
+
+def runner_validation_unavailable() -> dict[str, str]:
+    return {
+        "status": "not_run",
+        "validator": "Runner update required",
+        "message": "This connected runner is an older version and cannot validate generated tests. The draft is not marked validated. Update and restart the runner release to enable this check.",
+    }
+
+
 def compact_jest_settings(package: dict[str, object]) -> dict[str, object] | None:
     settings = package.get("jest")
     if not isinstance(settings, dict):
@@ -1870,7 +1883,12 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         filename = f"{stem}.autotest-{version}{marker}"
         candidate = f"{output_dir}/{filename}"
         version += 1
-    validation = await queue_runner_task(project, "validate-generated-test", {"file_path": candidate, "content": content, "codebase": payload.codebase, "framework": "Swift Package Testing" if swift_source else framework}, timeout=90)
+    try:
+        validation = await queue_runner_task(project, "validate-generated-test", {"file_path": candidate, "content": content, "codebase": payload.codebase, "framework": "Swift Package Testing" if swift_source else framework}, timeout=90)
+    except HTTPException as exc:
+        if not runner_cannot_validate_generated_test(exc):
+            raise
+        validation = runner_validation_unavailable()
     return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
 
 
@@ -2123,7 +2141,11 @@ async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest
         if framework:
             validation_payload = {"file_path": payload.file_path, "content": payload.content, "codebase": codebase, "framework": framework}
             if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
-                await queue_runner_task(project, "validate-generated-test", validation_payload, timeout=90)
+                try:
+                    await queue_runner_task(project, "validate-generated-test", validation_payload, timeout=90)
+                except HTTPException as exc:
+                    if not runner_cannot_validate_generated_test(exc):
+                        raise
             else:
                 await asyncio.to_thread(validate_generated_test_source, root, payload.file_path, payload.content, framework)
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
