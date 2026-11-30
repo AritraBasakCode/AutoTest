@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import time
-from typing import Literal
+from typing import Awaitable, Callable, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -469,7 +469,8 @@ def validate_generated_test_source(root: Path, relative_path: str, content: str,
         if framework == "Jest" and (re.search(r"module factory of [`']?jest\.mock\(\)[`']? is not allowed", raw_detail, re.IGNORECASE) or invalid_mock_name):
             name = f" “{invalid_mock_name.group(1)}”" if invalid_mock_name else " a value"
             raise HTTPException(422, f"Generated draft was not saved: its jest.mock factory references{name} from outside the factory. Move that require inside the mock factory, then generate again.")
-        raise HTTPException(422, f"Generated test did not pass this project's {framework} transform check, so it was not saved. Fix or regenerate the draft.\n{detail}")
+        summary = summarize_transform_failure(framework, raw_detail)
+        raise HTTPException(422, f"Generated test did not pass this project's {framework} transform check, so it was not saved. {summary}")
     if framework == "Jest":
         message = "Passed this project's Jest/Babel transform, including syntax and jest.mock hoisting checks. The test itself has not been executed; run the unit-test command to verify imports and behavior."
         validator = "Jest project transformer"
@@ -504,6 +505,55 @@ def runner_validation_unavailable() -> dict[str, str]:
         "validator": "Runner update required",
         "message": "This connected runner is an older version and cannot validate generated tests. The draft is not marked validated. Update and restart the runner release to enable this check.",
     }
+
+
+def summarize_transform_failure(framework: str, detail: str) -> str:
+    syntax_line = next((line.strip() for line in detail.splitlines() if "SyntaxError:" in line), "")
+    if syntax_line:
+        message = syntax_line.split("SyntaxError:", 1)[1].strip()
+        message = re.sub(r"^[A-Za-z]:[\\/].*?:\s*", "", message)
+        location = re.search(r"\((\d+):(\d+)\)", message)
+        where = f" at line {location.group(1)}, column {location.group(2)}" if location else ""
+        message = re.sub(r"\s*\(\d+:\d+\)\s*$", "", message).rstrip(". ")
+        return f"The draft has a syntax error{where}: {message or 'check the test syntax'}. Regenerate it or fix the draft, then try again."
+    if re.search(r"Unexpected token|Missing semicolon|Unterminated|Expected .+ but found", detail, re.IGNORECASE):
+        issue = next((line.strip() for line in detail.splitlines() if re.search(r"Unexpected token|Missing semicolon|Unterminated|Expected .+ but found", line, re.IGNORECASE)), "Invalid test syntax")
+        return f"The draft has a {framework} syntax error: {issue[:240]}. Regenerate it or fix the draft, then try again."
+    if re.search(r"TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail):
+        return f"The draft contains JavaScript, TypeScript, or JSX syntax that the project's {framework} parser could not read. AutoTest will try one repair; if that fails, regenerate the draft."
+    return f"The project's {framework} transformer rejected the draft. Check the generated test syntax and the project's test configuration, then retry."
+
+
+def is_repairable_transform_error(error: HTTPException) -> bool:
+    detail = str(error.detail)
+    return bool(re.search(r"syntax error|Unexpected token|Missing semicolon|Unterminated|module factory of .*jest\.mock|jest\.mock factory references|Invalid variable access|TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail, re.IGNORECASE))
+
+
+async def validate_unit_draft_with_repair(
+    content: str,
+    framework: str,
+    validate: Callable[[str], Awaitable[dict[str, str]]],
+) -> tuple[str, dict[str, str]]:
+    try:
+        return content, await validate(content)
+    except HTTPException as first_error:
+        if not is_repairable_transform_error(first_error):
+            raise
+        first_detail = str(first_error.detail)
+    repair_prompt = f'''Repair this generated {framework} unit test so it passes the project's syntax/transform check. Make the smallest necessary correction; preserve its intent and assertions. For Jest, every jest.mock factory must only use variables declared inside that factory. Return only a JSON object with a string "content" containing the complete corrected test source. Do not include markdown or claim the test was run.
+Transform error:
+{summarize_transform_failure(framework, first_detail)}
+Failed draft:
+{content}'''
+    repaired_result = parse_model_json(await asyncio.to_thread(unit_json, repair_prompt, 1800))
+    repaired_content = str(repaired_result.get("content", "")).strip()
+    if not repaired_content or not re.search(r"\b(?:it|test)(?:\.each)?\s*\(", repaired_content) or not re.search(r"\b(?:expect|assert)\s*\(", repaired_content):
+        raise HTTPException(502, "Nemotron could not repair the test syntax. No project file was saved; retry generation with a smaller source file.")
+    try:
+        validation = await validate(repaired_content)
+    except HTTPException as final_error:
+        raise HTTPException(422, f"Nemotron tried once to repair the draft, but it still does not pass the project's {framework} transform check. {summarize_transform_failure(framework, str(final_error.detail))}") from final_error
+    return repaired_content, validation
 
 
 def compact_jest_settings(package: dict[str, object]) -> dict[str, object] | None:
@@ -1883,12 +1933,20 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         filename = f"{stem}.autotest-{version}{marker}"
         candidate = f"{output_dir}/{filename}"
         version += 1
-    try:
-        validation = await queue_runner_task(project, "validate-generated-test", {"file_path": candidate, "content": content, "codebase": payload.codebase, "framework": "Swift Package Testing" if swift_source else framework}, timeout=90)
-    except HTTPException as exc:
-        if not runner_cannot_validate_generated_test(exc):
-            raise
-        validation = runner_validation_unavailable()
+    async def validate_on_runner(draft: str) -> dict[str, str]:
+        try:
+            result = await queue_runner_task(project, "validate-generated-test", {"file_path": candidate, "content": draft, "codebase": payload.codebase, "framework": "Swift Package Testing" if swift_source else framework}, timeout=90)
+            validation_result = result.get("validation")
+            return validation_result if isinstance(validation_result, dict) else runner_validation_unavailable()
+        except HTTPException as exc:
+            if not runner_cannot_validate_generated_test(exc):
+                raise
+            return runner_validation_unavailable()
+
+    if swift_source:
+        validation = await validate_on_runner(content)
+    else:
+        content, validation = await validate_unit_draft_with_repair(content, framework, validate_on_runner)
     return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
 
 
@@ -2053,7 +2111,13 @@ Important: do not claim the generated test has been executed. The user will revi
         filename = f"{filename_stem}.autotest-{version}{suffix}"
         version += 1
     relative_test_path = f"{output_dir}/{filename}"
-    validation = await asyncio.to_thread(validate_generated_test_source, root, relative_test_path, content, "Swift Package Testing" if swift_source else framework)
+    async def validate_local(draft: str) -> dict[str, str]:
+        return await asyncio.to_thread(validate_generated_test_source, root, relative_test_path, draft, "Swift Package Testing" if swift_source else framework)
+
+    if swift_source:
+        validation = await validate_local(content)
+    else:
+        content, validation = await validate_unit_draft_with_repair(content, framework, validate_local)
     return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
 
 
