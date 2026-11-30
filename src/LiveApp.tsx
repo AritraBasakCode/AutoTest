@@ -297,11 +297,7 @@ function App() {
       setSavedTestConfirmation(`${generatedTest.file_path} saved successfully. Run unit tests to verify it.`)
       setNotice(`Saved ${generatedTest.file_path}.`)
       setGeneratedTest(null)
-      if (analysis) {
-        const codebases = analysis.codebases ? { ...analysis.codebases } : undefined
-        if (codebases?.[savedCodebase]) codebases[savedCodebase] = { ...codebases[savedCodebase]!, unit_test_file_count: codebases[savedCodebase]!.unit_test_file_count + 1 }
-        setAnalysis({ ...analysis, unit_test_file_count: analysis.unit_test_file_count + 1, codebases })
-      }
+      setAnalysis(await api.analyzeProject(project.id))
     } catch (error) { setNotice((error as Error).message) }
     finally { setSavingGeneratedTest(false) }
   }

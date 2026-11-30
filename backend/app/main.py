@@ -1843,12 +1843,19 @@ async def add_github_project(payload: GitHubProjectCreate) -> dict[str, object]:
 
 
 @app.get("/api/projects/{project_id}/analysis")
-def project_analysis(project_id: str) -> dict[str, object]:
+async def project_analysis(project_id: str) -> dict[str, object]:
     project = get_project(project_id)
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
-        if not project["analysis_json"]:
-            raise HTTPException(424, "The local runner has not analyzed this project yet. Re-register it from the runner.")
-        return json.loads(project["analysis_json"])
+        # The stored scan is useful for initial display, but it becomes stale
+        # as soon as files are added, removed, or renamed. Ask the owning runner
+        # to inspect the current checkout before presenting selectable tests.
+        fresh = await queue_runner_task(project, "analyze-project", {}, timeout=180)
+        analysis = fresh.get("analysis")
+        if not isinstance(analysis, dict):
+            raise HTTPException(502, "The local runner returned an invalid project analysis.")
+        with connect_db() as db:
+            db.execute("UPDATE projects SET analysis_json=? WHERE id=? AND owner_id=?", (json.dumps(analysis), project_id, CURRENT_USER.get()))
+        return analysis
     codebases = project_codebase_roots(project)
     analyses = {name: analyze_project(root) for name, root in codebases.items()}
     primary = analyze_project(Path(project["root"]))

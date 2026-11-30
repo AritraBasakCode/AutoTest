@@ -198,7 +198,20 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
     payload = task.get("payload") or {}
     result: dict[str, Any]
     try:
-        if task_type == "setup-tests":
+        if task_type == "analyze-project":
+            roots = core.project_codebase_roots(project)
+            analyses = {name: core.analyze_project(root) for name, root in roots.items()}
+            primary = core.analyze_project(Path(project["root"]))
+            if len(analyses) > 1:
+                primary["codebases"] = analyses
+                for key in ("source_file_count", "unit_test_file_count", "e2e_test_file_count"):
+                    primary[key] = sum(int(item.get(key, 0)) for item in analyses.values())
+                primary["unit_test_files"] = [f"{name}/{path}" for name, item in analyses.items() for path in item["unit_test_files"]]
+                primary["e2e_test_files"] = [f"{name}/{path}" for name, item in analyses.items() for path in item["e2e_test_files"]]
+                primary["missing_unit_script"] = any(bool(item["missing_unit_script"]) for item in analyses.values())
+                primary["missing_e2e_script"] = bool(analyses.get("frontend", {}).get("missing_e2e_script", True))
+            result = {"analysis": primary}
+        elif task_type == "setup-tests":
             roots = core.project_codebase_roots(project)
             results = {name: core.setup_codebase_test_scripts(root, allow_e2e=name in {"frontend", "single"}) for name, root in roots.items()}
             primary = Path(project["root"])
