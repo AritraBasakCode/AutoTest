@@ -1849,7 +1849,17 @@ async def project_analysis(project_id: str) -> dict[str, object]:
         # The stored scan is useful for initial display, but it becomes stale
         # as soon as files are added, removed, or renamed. Ask the owning runner
         # to inspect the current checkout before presenting selectable tests.
-        fresh = await queue_runner_task(project, "analyze-project", {}, timeout=180)
+        try:
+            fresh = await queue_runner_task(project, "analyze-project", {}, timeout=180)
+        except HTTPException as exc:
+            # Keep analysis-dependent UI (test generation, validation, and
+            # running suites) available while an already-published runner is
+            # being upgraded to understand the refresh task.
+            if exc.status_code != 422 or "Unsupported runner task: analyze-project" not in str(exc.detail):
+                raise
+            if not project["analysis_json"]:
+                raise HTTPException(424, "This runner needs an update before it can analyze this project.") from exc
+            return json.loads(project["analysis_json"])
         analysis = fresh.get("analysis")
         if not isinstance(analysis, dict):
             raise HTTPException(502, "The local runner returned an invalid project analysis.")
