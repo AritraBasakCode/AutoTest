@@ -999,7 +999,18 @@ def call_ai_provider(kind: str, prompt: str, max_tokens: int) -> str:
         if provider == "gemini":
             message = "".join(str(part.get("text", "")) for part in data["candidates"][0]["content"]["parts"] if isinstance(part, dict))
         else:
-            message = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            message_data = choice.get("message") or {}
+            message = message_data.get("content")
+            if message is None or message == "":
+                finish_reason = str(choice.get("finish_reason") or "unknown")
+                if finish_reason == "length":
+                    raise HTTPException(502, f"The {kind.upper()} model reached its output limit before returning a complete draft. Choose a smaller source file and retry.")
+                if finish_reason not in {"stop", "unknown"}:
+                    raise HTTPException(502, f"The {kind.upper()} model could not complete this draft (finish reason: {finish_reason}). Retry once; if it repeats, use a smaller source file or another configured model.")
+                if message_data.get("refusal"):
+                    raise HTTPException(502, f"The {kind.upper()} model did not provide a test draft: {str(message_data['refusal'])[:500]}")
+                raise HTTPException(502, f"The {kind.upper()} model returned no test source. Retry generation or choose a smaller source file.")
             if isinstance(message, list):
                 message = "".join(str(part.get("text", "")) for part in message if isinstance(part, dict))
         result = str(message).strip()
@@ -1026,19 +1037,52 @@ def unit_json(prompt: str, max_output_tokens: int = 2400) -> str:
 
 
 def parse_model_json(text: str) -> dict[str, object]:
-    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip(), flags=re.IGNORECASE)
-    try:
-        value = json.loads(cleaned)
-    except json.JSONDecodeError:
-        start = cleaned.find("{")
-        if start < 0:
-            raise HTTPException(502, "The AI model returned a response AutoTest could not read. Retry generation.")
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text.strip(), flags=re.IGNORECASE).strip()
+    candidates = [cleaned]
+    candidates.extend(match.group(1).strip() for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE))
+    decoder = json.JSONDecoder()
+    value: object | None = None
+    for candidate in candidates:
         try:
-            value, _ = json.JSONDecoder().raw_decode(cleaned[start:])
-        except json.JSONDecodeError as exc:
-            raise HTTPException(502, "The AI model returned a response AutoTest could not read. Retry generation.") from exc
-    if not isinstance(value, dict):
-        raise HTTPException(502, "The AI model returned an incomplete test draft. Retry generation.")
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                value = parsed
+                break
+        except json.JSONDecodeError:
+            for match in re.finditer(r"\{", candidate):
+                try:
+                    parsed, _ = decoder.raw_decode(candidate[match.start():])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict):
+                    value = parsed
+                    break
+            if value is not None:
+                break
+    if value is None:
+        # Some open models ignore the JSON-only instruction and return the
+        # complete test in a markdown code block or as plain test source.
+        code_blocks = list(re.finditer(r"```(?:[A-Za-z0-9_+-]+)?\s*([\s\S]*?)```", cleaned))
+        source = next((match.group(1).strip() for match in code_blocks if re.search(r"\b(?:describe|it|test)\s*\(|\bfunc\s+test", match.group(1)) and re.search(r"\b(?:expect|assert|XCTAssert)\w*\s*\(", match.group(1))), "")
+        if not source and re.search(r"\b(?:describe|it|test)\s*\(|\bfunc\s+test", cleaned) and re.search(r"\b(?:expect|assert|XCTAssert)\w*\s*\(", cleaned):
+            source = cleaned
+        if source:
+            value = {"content": source}
+        else:
+            raise HTTPException(502, "The AI returned an unreadable or truncated test draft. No project files were changed; retry generation with a smaller source file.")
+    content = value.get("content")
+    if not isinstance(content, str) or not content.strip():
+        for key in ("test_code", "code", "test", "source"):
+            alternate = value.get(key)
+            if isinstance(alternate, str) and alternate.strip():
+                value["content"] = alternate
+                break
+    elif content.strip().startswith("```"):
+        fenced = re.search(r"```(?:[A-Za-z0-9_+-]+)?\s*([\s\S]*?)```", content.strip())
+        if fenced:
+            value["content"] = fenced.group(1).strip()
+    if not isinstance(value.get("content"), str) or not str(value.get("content", "")).strip():
+        raise HTTPException(502, "The AI response did not contain a test source field. No project files were changed; retry generation.")
     return value
 
 
