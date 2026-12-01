@@ -69,11 +69,10 @@ jobs:
               release/*.zip
           - os: ubuntu-latest
             platform: linux
-            targets: AppImage deb
+            targets: AppImage
             artifact: autotest-companion-linux
             files: |
               release/*.AppImage
-              release/*.deb
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

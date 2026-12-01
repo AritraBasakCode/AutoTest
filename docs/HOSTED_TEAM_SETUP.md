@@ -47,7 +47,7 @@ Unit-test generation and failed-run explanations use the backend OpenRouter key 
 The teammate should not need to use a terminal for normal setup:
 
 1. The workflow `.github/workflows/build-runner.yml` builds runner binaries and desktop installers on native Windows, macOS, and Linux workers.
-2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`/`.deb`, and the three runner binaries. The companion downloads runner binaries from the latest release.
+2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. The companion downloads runner binaries from the latest release.
 3. Teammates install the installer for their OS once. They sign in to the web app, go to **Connect project**, create a pairing code, and click **Connect this computer** on the computer that has their project folders. The installed app handles pairing, downloads that OS's runner, starts it in the background, and opens the workspace.
 
 PowerShell example for the next release (the `runner-v0.1.4` tag has already been used; create a new tag):

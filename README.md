@@ -31,7 +31,7 @@ On macOS or Linux, install Python dependencies with `python3 -m pip install -r b
 
 ```sh
 npm run desktop:package:mac    # .dmg and .zip
-npm run desktop:package:linux  # .AppImage and .deb
+npm run desktop:package:linux  # .AppImage
 ```
 
 Installers appear in `release/`. Teammates do not need Python. JavaScript projects need Node.js and Git because AutoTest runs package scripts; security assessments additionally need Docker, Strix, and the configured security provider. The macOS app is not notarized by default; set up Apple signing/notarization credentials for a smoother managed distribution.
