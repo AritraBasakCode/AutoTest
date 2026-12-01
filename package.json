@@ -1,7 +1,7 @@
 {
   "name": "autotest-ai",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Hosted team testing workspace with cross-platform local runners",
   "author": "AutoTest AI",
   "type": "module",
@@ -11,9 +11,12 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop:dev": "electron .",
-    "package:backend": ".venv314\\Scripts\\pyinstaller.exe --noconfirm --clean --onefile --name AutoTestBackend --distpath build/backend --workpath build/pyinstaller --specpath build/pyinstaller-spec --paths . --collect-all dotenv backend/desktop_entry.py",
+    "package:backend": "node electron/package-backend.cjs",
     "desktop:build": "tsc -b && vite build --base=./",
-    "desktop:package": "npm run package:backend && npm run desktop:build && electron-builder --win nsis"
+    "desktop:package": "npm run desktop:package:win",
+    "desktop:package:win": "npm run package:backend && npm run desktop:build && electron-builder --win nsis",
+    "desktop:package:mac": "npm run package:backend && npm run desktop:build && electron-builder --mac dmg zip",
+    "desktop:package:linux": "npm run package:backend && npm run desktop:build && electron-builder --linux AppImage deb"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -32,13 +35,16 @@
   "build": {
     "appId": "com.autotestai.desktop",
     "productName": "AutoTest AI",
+    "protocols": [{ "name": "AutoTest AI workspace pairing", "schemes": ["autotest-ai"] }],
     "directories": { "output": "release" },
     "files": ["dist/**/*", "electron/**/*", "package.json"],
     "extraResources": [
-      { "from": "build/backend/AutoTestBackend.exe", "to": "backend/AutoTestBackend.exe" },
+      { "from": "build/backend", "to": "backend" },
       { "from": ".env.example", "to": ".env.example" }
     ],
     "win": { "target": ["nsis"] },
+    "mac": { "target": ["dmg", "zip"] },
+    "linux": { "target": ["AppImage", "deb"], "mimeTypes": ["x-scheme-handler/autotest-ai"] },
     "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true }
   }
 }

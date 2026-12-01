@@ -71,10 +71,10 @@ def api_request(server: str, path: str, token: str | None = None, payload: Any =
         raise RuntimeError(f"Could not reach the AutoTest workspace: {exc.reason}") from exc
 
 
-def add_project(path: str, name: str | None = None, frontend: str | None = None, backend: str | None = None, frontend_url: str | None = None, backend_url: str | None = None) -> None:
+def add_project(path: str | None, name: str | None = None, frontend: str | None = None, backend: str | None = None, frontend_url: str | None = None, backend_url: str | None = None, config_override: dict[str, str] | None = None) -> dict[str, Any]:
     from backend.app.main import analyze_project, inspect_project
 
-    config = load_config()
+    config = config_override or load_config()
     frontend_root = Path(frontend).expanduser().resolve() if frontend else None
     backend_root = Path(backend).expanduser().resolve() if backend else None
     root = Path(path).expanduser().resolve() if path else (frontend_root or backend_root)
@@ -105,6 +105,27 @@ def add_project(path: str, name: str | None = None, frontend: str | None = None,
     }
     result = api_request(config["server"], "/runner/projects", config["token"], payload)
     print(f"Connected {result['name']} ({result['manager']}) to your workspace.")
+    return result
+
+
+def choose_project_folder(title: str) -> str | None:
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError as exc:
+        raise RuntimeError("This runner does not include a native folder picker. Use the runner add command instead.") from exc
+    try:
+        window = tk.Tk()
+        window.withdraw()
+        try:
+            window.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        selected = filedialog.askdirectory(parent=window, title=title, mustexist=True)
+        window.destroy()
+        return str(selected) if selected else None
+    except Exception as exc:
+        raise RuntimeError(f"Could not open the system folder picker: {exc}") from exc
 
 
 def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
@@ -198,7 +219,24 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
     payload = task.get("payload") or {}
     result: dict[str, Any]
     try:
-        if task_type == "analyze-project":
+        if task_type == "select-project":
+            mode = str(payload.get("mode", "single"))
+            if mode == "split":
+                frontend = choose_project_folder("Choose the frontend or app project folder")
+                backend = choose_project_folder("Choose the backend project folder") if frontend else None
+                if not frontend or not backend:
+                    result = {"cancelled": True}
+                else:
+                    project_result = add_project(None, frontend=frontend, backend=backend, config_override=config)
+                    result = {"cancelled": False, "project": project_result}
+            else:
+                root = choose_project_folder("Choose a project folder")
+                if not root:
+                    result = {"cancelled": True}
+                else:
+                    project_result = add_project(root, config_override=config)
+                    result = {"cancelled": False, "project": project_result}
+        elif task_type == "analyze-project":
             roots = core.project_codebase_roots(project)
             analyses = {name: core.analyze_project(root) for name, root in roots.items()}
             primary = core.analyze_project(Path(project["root"]))

@@ -1,19 +1,17 @@
-# AutoTest AI for Windows
+# AutoTest AI
 
-AutoTest AI is a Windows desktop app and hosted web workspace for organizing local projects, analyzing JavaScript/TypeScript, React Native, Swift Package, and Xcode source trees, drafting unit tests with Nemotron via OpenRouter, running project unit scripts and Playwright browser E2E suites, performing scoped Strix security assessments, and viewing run history. In desktop mode it uses a bundled local Python API. In hosted mode it uses the web backend and a connected local runner to access project folders and execute tests on the developer's device.
+AutoTest AI is a cross-platform desktop companion and hosted web workspace for organizing local projects, analyzing JavaScript/TypeScript, React Native, Swift Package, and Xcode source trees, drafting unit tests with Nemotron via OpenRouter, running project unit scripts and Playwright browser E2E suites, performing scoped Strix security assessments, and viewing run history. In desktop mode it uses a bundled local Python API. In hosted mode it uses the web backend and a connected local runner to access project folders and execute tests on the developer's device.
 
 ## What stays on each machine
 
-- Project registration and run history: SQLite in `%APPDATA%\autotest-ai\data\autotest.sqlite3`.
-- GitHub clones: `%APPDATA%\autotest-ai\data\repositories\`.
-- AI provider keys: `%APPDATA%\autotest-ai\.env` (open this folder from **App settings**).
-- Source code for local projects stays in its existing folder. Tests run on that machine as the signed-in Windows user.
+- In desktop mode, project registration and history use SQLite in the operating system's AutoTest AI app-data folder. Provider keys are stored in that folder's `.env` file (open it from **App settings**).
+- In hosted mode, source code stays on the teammate's computer. Tests run locally as that signed-in operating-system user.
 
 Projects are not shared between teammates. Each person connects their own checkout; use Git to share test files with the team.
 
-## Build the Windows installer
+## Build desktop installers
 
-Build on a Windows machine. Install Node.js 20 or newer, Git, and Python 3.11–3.14. Then in PowerShell from the repository folder:
+Build each installer on its native OS. Install Node.js 20 or newer, Git, and Python 3.11–3.14. Create and activate a Python environment, then install backend dependencies and PyInstaller. From the repository folder, run the matching command. On Windows PowerShell:
 
 ```powershell
 npm install
@@ -29,62 +27,29 @@ This opens the desktop app for development and starts its local API automaticall
 npm run desktop:package
 ```
 
-The installer appears in `release/`. Share that installer with teammates. They need Node.js and Git installed because AutoTest executes project package scripts and clones GitHub repositories; they do not need Python. Security assessments additionally require Docker Desktop, Strix, and the user Gemini API key.
+On macOS or Linux, install Python dependencies with `python3 -m pip install -r backend/requirements.txt pyinstaller`, then use:
 
-For frontend-only iteration, `npm run dev` still serves the Vite page, but the supported user workflow is the Windows desktop app.
+```sh
+npm run desktop:package:mac    # .dmg and .zip
+npm run desktop:package:linux  # .AppImage and .deb
+```
+
+Installers appear in `release/`. Teammates do not need Python. JavaScript projects need Node.js and Git because AutoTest runs package scripts; security assessments additionally need Docker, Strix, and the configured security provider. The macOS app is not notarized by default; set up Apple signing/notarization credentials for a smoother managed distribution.
+
+For frontend-only iteration, `npm run dev` serves the Vite page.
 
 ## Use the hosted web app and pair a local runner
 
 Each teammate signs in to the hosted web app, then pairs a runner on the computer that contains the project folders. The browser manages projects and displays results; the runner reads local files and executes tests on that computer.
 
-1. Open the web app URL. Sign in with the account invited by the workspace owner. On first use, open the invitation email, set a password, and then sign in.
-2. In the web app, choose **Connect project**. Select **Create pairing code** and leave this window open. The code is single-use and expires after 10 minutes.
-3. Download the runner for the computer's operating system from the [AutoTest AI GitHub Releases](https://github.com/AritraBasakCode/AutoTest/releases). If there is no suitable release yet, the workspace owner must publish one from the runner build workflow. On the computer that has the project checkout, install Node.js and Git for JavaScript projects; native Swift/Xcode tests require macOS with Xcode.
-4. Open PowerShell (Windows) or Terminal (macOS/Linux) in the folder containing the downloaded runner. Use the backend API origin shown by the workspace owner for `--server`—not a separate static-site URL and not a URL ending in `/api`.
+1. Open the web app URL. Sign in with the account invited by the workspace owner. On first use, open the invitation email, set a password, and sign in.
+2. On the computer that contains the project folders, install the AutoTest AI companion app from the workspace owner's release link. The installer registers the `autotest-ai://` pairing link.
+3. In the web app, choose **Connect project** → **Create pairing code**. Click **Connect this computer** on the same computer where the companion app is installed. Approve the browser prompt to open AutoTest AI. The one-time code expires after 10 minutes.
+4. AutoTest pairs the device, downloads/starts its background runner, and opens the team workspace. A system notification confirms when it is ready. The runner starts when you sign in to that computer in the future.
+5. In the website, choose **Choose one project folder** or **Choose frontend + backend**. The project computer opens its normal folder picker; no paths need to be typed. The runner analyzes and registers the selected folder(s).
+6. Select the project in the web app. For unit tests, open **Select specific unit test files** and check files to run, or leave them unchecked to run the whole unit-test suite. Choose **Run unit tests**. Expand the run in **Test runs** to see output and failure details.
 
-   **Windows PowerShell:**
-
-   ```powershell
-   .\autotest-runner-windows.exe connect --server "https://<your-render-backend-host>" --code "<pairing-code>"
-   ```
-
-   **macOS:**
-
-   ```sh
-   chmod +x ./autotest-runner-macos
-   ./autotest-runner-macos connect --server "https://<your-backend-host>" --code "<pairing-code>"
-   ```
-
-   **Linux:**
-
-   ```sh
-   chmod +x ./autotest-runner-linux
-   ./autotest-runner-linux connect --server "https://<your-backend-host>" --code "<pairing-code>"
-   ```
-
-5. Register the project folder. For one repository, run:
-
-   ```powershell
-   .\autotest-runner-windows.exe add "D:\path\to\project"
-   ```
-
-   For separate frontend/app and backend folders, run:
-
-   ```powershell
-   .\autotest-runner-windows.exe add --frontend "D:\path\to\frontend-or-app" --backend "D:\path\to\backend"
-   ```
-
-   Replace the Windows paths and executable with the actual paths and runner name for your OS. If tests require running services, add `--frontend-url "http://localhost:3000"` and/or `--backend-url "http://localhost:8000"` to the `add` command.
-6. Start the runner and keep this terminal open while you use AutoTest:
-
-   ```powershell
-   .\autotest-runner-windows.exe run
-   ```
-
-   On macOS/Linux, use `./autotest-runner-macos run` or `./autotest-runner-linux run`. The web app should now show the runner as online and the registered project. The runner stores its pairing token in the user's app configuration folder, so you normally pair only once per device.
-7. Select the project in the web app. For unit tests, open **Select specific unit test files** and check the files to run, or leave them unchecked to run the whole unit-test suite. Then choose **Run unit tests**. Expand the run in **Test runs** to see the output and failure details.
-
-When updating an existing runner, stop its polling command, replace the executable with the newly published release for that OS, and start `run` again. A runner that prints `Unsupported runner task: analyze-project` needs an updated release before it can refresh the test-file list from the checkout.
+JavaScript projects need Node.js and a package manager on the project computer. Native Swift/Xcode tests need macOS with Xcode. Security scans additionally need Strix and Docker on that computer. If the app is not installed or the browser cannot open the pairing link, expand **Having trouble? Use manual setup** and use the runner CLI instructions there. The release workflow publishes Windows, macOS, and Linux companion installers and runners.
 
 ## Connect and test projects
 
@@ -114,7 +79,7 @@ Unit-test generation and failed-run explanations use the team OpenRouter key wit
 
 Security assessments use Strix in quick mode and require an explicit scope confirmation, Docker Desktop, Strix on PATH, and the user's Gemini API key. AutoTest passes Gemini credentials only to the Strix scan process. The default maximum model spend is $1.00 per scan; set AUTOTEST_STRIX_MAX_BUDGET_USD in the local settings .env file (allowed range: $0.25–$5.00; restart AutoTest for changes to take effect). Strix may stop early once the maximum is reached, so a capped scan can be incomplete. Scans are limited to connected source folders (plus the registered backend URL for React Native) and must only target systems the user owns or is authorized to test. Standard Gemini 3.8 Flash may refuse security-agent requests; Gemini Flash Cyber access is restricted to approved Fairwind partners.
 
-For hosted Supabase deployments, also apply `supabase/migrations/202611300001_selected_unit_test_files.sql` after the existing migrations. It adds the per-run selection field used to preserve chosen unit-test files in run history. For a product split into separate Castrova-style repositories (backend, app, website), connect and scan each repository separately unless the app project is registered with multiple local roots. The security spend cap applies to the whole Strix scan, including all targets passed in that scan.
+For hosted Supabase deployments, apply migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, then `202612010001_runner_project_picker.sql`. The last migration allows the runner to receive an initial folder-selection request before a project exists. For a product split into separate Castrova-style repositories (backend, app, website), connect and scan each repository separately unless the app project is registered with multiple local roots. The security spend cap applies to the whole Strix scan, including all targets passed in that scan.
 
 ## Development notes
 

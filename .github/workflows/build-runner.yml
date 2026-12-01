@@ -9,6 +9,10 @@ on:
       - "backend/runner_*.py"
       - "backend/app/main.py"
       - "backend/requirements.txt"
+      - "electron/**"
+      - "package.json"
+      - "package-lock.json"
+      - "src/**"
       - ".github/workflows/build-runner.yml"
 
 permissions:
@@ -44,16 +48,67 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.executable }}
           if-no-files-found: error
+  companion:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            targets: nsis
+            artifact: autotest-companion-windows
+            files: |
+              release/*.exe
+              release/*.blockmap
+          - os: macos-latest
+            platform: mac
+            targets: dmg zip
+            artifact: autotest-companion-macos
+            files: |
+              release/*.dmg
+              release/*.zip
+          - os: ubuntu-latest
+            platform: linux
+            targets: AppImage deb
+            artifact: autotest-companion-linux
+            files: |
+              release/*.AppImage
+              release/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies and packager
+        run: python -m pip install -r backend/requirements.txt pyinstaller
+      - name: Install app dependencies
+        run: npm ci
+      - name: Package local backend for this operating system
+        run: python -m PyInstaller --noconfirm --clean --onefile --name AutoTestBackend --distpath build/backend --workpath build/pyinstaller --specpath build/pyinstaller-spec --paths . --collect-all dotenv backend/desktop_entry.py
+      - name: Build app assets
+        run: npm run desktop:build
+      - name: Package companion installer
+        run: npx electron-builder --${{ matrix.platform }} ${{ matrix.targets }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/runner-v')
-    needs: package
+    needs: [package, companion]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: autotest-runner-*
+          pattern: autotest-*
           path: artifacts
       - name: Name platform downloads
         run: |
@@ -61,6 +116,7 @@ jobs:
           cp artifacts/autotest-runner-windows/autotest-runner.exe release-files/autotest-runner-windows.exe
           cp artifacts/autotest-runner-macos/autotest-runner release-files/autotest-runner-macos
           cp artifacts/autotest-runner-linux/autotest-runner release-files/autotest-runner-linux
+          find artifacts/autotest-companion-* -maxdepth 1 -type f ! -name '*.__uninstaller.exe' -exec cp {} release-files/ \;
       - uses: softprops/action-gh-release@v2
         with:
           files: release-files/*

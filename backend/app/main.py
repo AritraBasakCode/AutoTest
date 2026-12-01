@@ -249,7 +249,8 @@ def initialize_db() -> None:
             db.execute("CREATE TABLE IF NOT EXISTS runner_pairing_codes (code_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS runner_pairing_expiry ON runner_pairing_codes(expires_at)")
             db.execute("CREATE TABLE IF NOT EXISTS strix_proxy_tokens (token_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, runner_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
+            db.execute("ALTER TABLE runner_tasks ALTER COLUMN project_id DROP NOT NULL")
             db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
         return
     with connect_db() as db:
@@ -286,7 +287,7 @@ def initialize_db() -> None:
             expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT
         );
         CREATE TABLE IF NOT EXISTS runner_tasks (
-            id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
             runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL,
             payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT,
             created_at TEXT NOT NULL, finished_at TEXT
@@ -336,6 +337,18 @@ def initialize_db() -> None:
             db.execute("ALTER TABLE runs ADD COLUMN codebase TEXT NOT NULL DEFAULT 'single'")
         if "test_files_json" not in run_columns:
             db.execute("ALTER TABLE runs ADD COLUMN test_files_json TEXT NOT NULL DEFAULT '[]'")
+        task_columns = {row["name"]: row for row in db.execute("PRAGMA table_info(runner_tasks)").fetchall()}
+        if task_columns.get("project_id") and task_columns["project_id"]["notnull"]:
+            db.execute("ALTER TABLE runner_tasks RENAME TO runner_tasks_legacy")
+            db.execute("""CREATE TABLE runner_tasks (
+                id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT,
+                created_at TEXT NOT NULL, finished_at TEXT
+            )""")
+            db.execute("INSERT INTO runner_tasks SELECT id,project_id,runner_id,owner_id,task_type,payload_json,status,result_json,error,created_at,finished_at FROM runner_tasks_legacy")
+            db.execute("DROP TABLE runner_tasks_legacy")
+            db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
         # This is a single-user desktop workspace. Preserve projects from older
         # local/web builds by bringing them into the local workspace.
         db.execute("UPDATE projects SET owner_id=?", ("local",))
@@ -1000,6 +1013,10 @@ class RunnerTaskFailRequest(BaseModel):
     error: str = Field(min_length=1, max_length=3000)
 
 
+class RunnerProjectSelectionRequest(BaseModel):
+    mode: Literal["single", "split"] = "single"
+
+
 def project_codebase_roots(project: sqlite3.Row | dict[str, object]) -> dict[str, Path]:
     roots: dict[str, Path] = {}
     frontend = project["frontend_root"]
@@ -1644,7 +1661,7 @@ def connect_runner(payload: RunnerConnectRequest) -> dict[str, str]:
         if not pairing or pairing["expires_at"] < now():
             raise HTTPException(400, "That pairing code is invalid or expired. Create a fresh code in the web app.")
         db.execute("DELETE FROM runner_pairing_codes WHERE code_hash=?", (code_hash,))
-        db.execute("INSERT INTO runners(id,owner_id,name,token_hash,created_at,last_seen_at) VALUES(?,?,?,?,?,?)", (runner_id, pairing["owner_id"], payload.name.strip(), hashlib.sha256(token.encode()).hexdigest(), now(), now()))
+        db.execute("INSERT INTO runners(id,owner_id,name,token_hash,created_at) VALUES(?,?,?,?,?)", (runner_id, pairing["owner_id"], payload.name.strip(), hashlib.sha256(token.encode()).hexdigest(), now()))
     return {"runner_id": runner_id, "runner_token": token, "name": payload.name.strip()}
 
 
@@ -1705,8 +1722,9 @@ def next_runner_job() -> dict[str, object] | None:
         if task:
             claimed_task = db.execute("UPDATE runner_tasks SET status='running' WHERE id=? AND status='queued'", (task["id"],))
             if claimed_task.rowcount:
-                project = db.execute("SELECT root,frontend_root,backend_root,frontend_url,backend_url,name FROM projects WHERE id=?", (task["project_id"],)).fetchone()
-                return {"job_type": "task", "id": task["id"], "task_type": task["task_type"], "payload": json.loads(task["payload_json"]), "project_id": task["project_id"], **dict(project)}
+                project = db.execute("SELECT root,frontend_root,backend_root,frontend_url,backend_url,name FROM projects WHERE id=?", (task["project_id"],)).fetchone() if task["project_id"] else None
+                project_details = dict(project) if project else {key: None for key in ("root", "frontend_root", "backend_root", "frontend_url", "backend_url", "name")}
+                return {"job_type": "task", "id": task["id"], "task_type": task["task_type"], "payload": json.loads(task["payload_json"]), "project_id": task["project_id"], **project_details}
         row = db.execute("SELECT runs.*,projects.root,projects.frontend_root,projects.backend_root,projects.frontend_url,projects.backend_url,projects.name AS project_name,projects.source_type FROM runs JOIN projects ON projects.id=runs.project_id WHERE projects.runner_id=? AND runs.status='queued' ORDER BY runs.started_at LIMIT 1", (runner_id,)).fetchone()
         if not row:
             return None
@@ -1892,11 +1910,13 @@ async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type:
             raise HTTPException(409, "This project's local runner is offline. Start autotest-runner run on the computer that has the project files.")
         expired_before = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         db.execute("DELETE FROM runner_tasks WHERE finished_at IS NOT NULL AND finished_at<?", (expired_before,))
-        active = db.execute("SELECT COUNT(*) AS count FROM runs WHERE project_id=? AND status IN ('queued','running')", (project["id"],)).fetchone()["count"]
-        if active:
-            raise HTTPException(409, "Wait for the active test run to finish before changing project files.")
+        project_id = project["id"]
+        if project_id:
+            active = db.execute("SELECT COUNT(*) AS count FROM runs WHERE project_id=? AND status IN ('queued','running')", (project_id,)).fetchone()["count"]
+            if active:
+                raise HTTPException(409, "Wait for the active test run to finish before changing project files.")
         task_id = str(uuid.uuid4())
-        db.execute("INSERT INTO runner_tasks(id,project_id,runner_id,owner_id,task_type,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?)", (task_id, project["id"], project["runner_id"], CURRENT_USER.get(), task_type, json.dumps(payload), "queued", now()))
+        db.execute("INSERT INTO runner_tasks(id,project_id,runner_id,owner_id,task_type,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?)", (task_id, project_id, project["runner_id"], CURRENT_USER.get(), task_type, json.dumps(payload), "queued", now()))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with connect_db() as db:
@@ -1914,6 +1934,25 @@ async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type:
     with connect_db() as db:
         db.execute("UPDATE runner_tasks SET status='failed',payload_json='{}',error=?,finished_at=? WHERE id=? AND status IN ('queued','running')", ("The local runner did not respond before the request timed out.", now(), task_id))
     raise HTTPException(504, "The local runner did not respond in time. Make sure its terminal is still running the runner polling command, then retry.")
+
+
+@app.post("/api/runners/{runner_id}/projects/select")
+async def select_project_from_runner(runner_id: str, payload: RunnerProjectSelectionRequest) -> dict[str, object]:
+    online_since = (datetime.now(timezone.utc) - timedelta(seconds=45)).isoformat()
+    with connect_db() as db:
+        runner = db.execute("SELECT id FROM runners WHERE id=? AND owner_id=? AND revoked_at IS NULL AND last_seen_at>=?", (runner_id, CURRENT_USER.get(), online_since)).fetchone()
+        active = db.execute("SELECT COUNT(*) AS count FROM runs JOIN projects ON projects.id=runs.project_id WHERE projects.runner_id=? AND runs.status IN ('queued','running')", (runner_id,)).fetchone()["count"]
+    if not runner:
+        raise HTTPException(409, "This runner is offline. Start the local runner before choosing a project folder.")
+    if active:
+        raise HTTPException(409, "Wait for this runner's active test run to finish before choosing another project folder.")
+    result = await queue_runner_task({"id": None, "runner_id": runner_id}, "select-project", {"mode": payload.mode}, timeout=300)
+    if result.get("cancelled"):
+        return {"cancelled": True}
+    project = result.get("project")
+    if not isinstance(project, dict):
+        raise HTTPException(502, "The runner did not return the registered project.")
+    return {"cancelled": False, "project": project}
 
 
 async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateTestsRequest) -> dict[str, object]:

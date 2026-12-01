@@ -1,7 +1,7 @@
 -- Safe to apply after the initial schema; also adds the queue for existing deployments.
 create table if not exists public.runner_tasks (
   id text primary key,
-  project_id text not null references public.projects(id) on delete cascade,
+  project_id text references public.projects(id) on delete cascade,
   runner_id text not null,
   owner_id text not null,
   task_type text not null,

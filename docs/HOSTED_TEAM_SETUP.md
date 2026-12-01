@@ -10,7 +10,7 @@
 ## Supabase and backend secrets
 
 1. Create a Supabase project. In **Project Settings → API**, copy the project URL and publishable key for the browser. Copy the project URL and a publishable key for backend JWT validation too.
-2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, then `202611300001_selected_unit_test_files.sql`. The second migration adds the runner task queue; the third adds storage for selected unit-test files in run history.
+2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, then `202612010001_runner_project_picker.sql`. These add the initial schema, runner queue, selected unit-test file storage, and project-picker queue support.
 3. In Supabase Auth, configure allowed site URLs and redirect URLs for the hosted app. Turn off public sign-ups if only invited teammates should join; invite them from the Supabase dashboard.
 4. Deploy `backend.app.main:app` with `uvicorn` on a Python host. Set these secrets/environment values in that host's secret manager:
    - `AUTOTEST_DEPLOYMENT=web`
@@ -42,49 +42,40 @@ The web container serves the built app and reverse-proxies `/api` to FastAPI on 
 
 Unit-test generation and failed-run explanations use the backend OpenRouter key and configured Nemotron model. E2E generation and security use the backend Gemini key. Never put `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DATABASE_URL`, a Supabase secret key, or a service-role key in any `VITE_` variable. Never distribute these secrets inside a runner package.
 
-## Build and distribute runners
+## Simplified teammate setup
 
-The repository workflow `.github/workflows/build-runner.yml` builds a native runner for Windows, macOS, and Linux. Run it manually from GitHub Actions to obtain build artifacts. To create a GitHub Release containing the three downloads, push a tag named `runner-vX.Y.Z`.
+The teammate should not need to use a terminal for normal setup:
 
-For each teammate/device:
+1. The workflow `.github/workflows/build-runner.yml` builds runner binaries and desktop installers on native Windows, macOS, and Linux workers.
+2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`/`.deb`, and the three runner binaries. The companion downloads runner binaries from the latest release.
+3. Teammates install the installer for their OS once. They sign in to the web app, go to **Connect project**, create a pairing code, and click **Connect this computer** on the computer that has their project folders. The installed app handles pairing, downloads that OS's runner, starts it in the background, and opens the workspace.
 
-1. Download the runner built for that operating system. Keep it in a stable local folder and allow it to run under the OS's normal application security settings.
-2. Sign in to the web app, choose **Connect project / device**, and create a one-time pairing code.
-3. Open a terminal in the downloaded runner's folder and use its downloaded filename. On Windows, run this in PowerShell:
+PowerShell example for the next release (this repository already has tags through `runner-v0.1.3`):
 
-   ```powershell
-   .\autotest-runner-windows.exe connect --server "https://your-api.example" --code "..."
-   ```
+```powershell
+git status
+git add -A
+git commit -m "Build cross-platform AutoTest companion"
+git push origin main
+git tag runner-v0.1.4
+git push origin runner-v0.1.4
+```
 
-   On macOS/Linux, use `./autotest-runner-macos` or `./autotest-runner-linux` in the corresponding commands below. The runner stores its revocable device token in that user's application configuration folder.
-4. Register a project folder:
+Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page.
+5. In the web app, choose **Choose one project folder** or **Choose frontend + backend**. The device's native folder picker opens and registers the folder(s). Select the project and run tests. The app stores the runner token locally and starts the runner when the user signs in to the device again.
 
-   ```text
-   .\autotest-runner-windows.exe add "C:\path\to\project"
-   ```
+The browser must be allowed to open the `autotest-ai://` link. If a teammate does not have the companion app, the Releases link provides the installer. macOS builds are not notarized by default, so macOS may show a Gatekeeper warning; configure Apple Developer ID signing and notarization for smoother distribution. Linux users may need to mark the AppImage executable. The **Having trouble? Use manual setup** section remains as a CLI fallback. JavaScript projects need Node.js and a package manager; Swift/Xcode tests need macOS and Xcode; security scans additionally need Strix and Docker.
 
-   For separate app/frontend and backend repositories:
+## Manual runner fallback
 
-   ```text
-   .\autotest-runner-windows.exe add --frontend "C:\path\to\web-or-app" --backend "C:\path\to\backend"
-   ```
+For a runner-only install, download the OS asset from Releases. Pair and start it with:
 
-   If tests or an authorized security scan need running app endpoints, add `--frontend-url "http://localhost:3000"` and `--backend-url "http://localhost:8000"` as appropriate.
+```powershell
+.\autotest-runner-windows.exe connect --server "https://your-api.example" --code "<one-time-code>"
+.\autotest-runner-windows.exe run
+```
 
-   Or clone a public GitHub repository onto the runner device and register it:
-
-   ```text
-   .\autotest-runner-windows.exe clone "https://github.com/owner/repository"
-   ```
-
-5. Leave the runner polling for work:
-
-   ```text
-   .\autotest-runner-windows.exe run
-   ```
-
-   The runner must stay running and online while jobs are queued. Close it to pause that device; restart the same command to resume.
-6. Select the project in the web app and run Unit or E2E tests. For supported JavaScript test runners, open **Select specific unit test files** and check files to run only that subset; leave the selection empty to run all unit tests. JavaScript tests need Node.js and a package manager on the runner. E2E tests may install Playwright and Chromium in the checkout on first run. Swift Package/Xcode tests need macOS with Swift/Xcode. Security scans additionally need Strix and Docker on that runner; model requests use the backend's bounded Gemini proxy.
+Use `./autotest-runner-macos` or `./autotest-runner-linux` instead on those systems (and `chmod +x` if needed). Registering projects is normally done with the website folder picker. If needed, the CLI also supports `add <folder>`, `add --frontend <folder> --backend <folder>`, and `clone <public-github-url>`.
 
 Private GitHub repositories are not cloned by the current runner command. Clone them using a separately authenticated Git client, then register the resulting folder with `autotest-runner add`.
 
@@ -96,3 +87,4 @@ Private GitHub repositories are not cloned by the current runner command. Clone 
 - When `AUTOTEST_WORKSPACE_ID` is set, all authenticated Supabase users in that deployment share one workspace and its projects, runs, logs, and runners. Supabase Auth becomes the membership gate, so disable public sign-ups and invite only teammates. This mode currently has no per-member roles; every invited member can see and manage the shared workspace.
 - Hosted analysis and file discovery are performed by the runner against the current checkout. Automatic test-script setup and source/E2E test drafting run as runner file-operation jobs: the runner reads only requested source context, the backend calls the configured AI provider, and approved test drafts are written by the runner.
 - The current runner also supports refreshing project analysis on demand. If an older runner reports `Unsupported runner task: analyze-project`, update it to the latest published release; until then, the app may show its previously saved test-file list.
+- The project picker requires a runner release that supports the `select-project` task. Update old runners before using the web folder-picker buttons.

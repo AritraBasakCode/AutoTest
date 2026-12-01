@@ -114,6 +114,7 @@ export const api = {
   saveAISettings: (kind: AIKind, settings: AIProviderSettingsInput) => request<AIProviderSettings>(`/settings/ai/${kind}`, { method: 'PUT', body: JSON.stringify(settings) }),
   runners: () => request<Runner[]>('/runners'),
   createRunnerPairingCode: () => request<{ pairing_code: string; expires_at: string }>('/runners/pair-code', { method: 'POST' }),
+  selectRunnerProject: (runnerId: string, mode: 'single' | 'split') => request<{ cancelled: boolean; project?: Project }>(`/runners/${runnerId}/projects/select`, { method: 'POST', body: JSON.stringify({ mode }) }),
   revokeRunner: (id: string) => request<{ status: string }>(`/runners/${id}`, { method: 'DELETE' }),
   projects: () => request<Project[]>('/projects'),
   analyzeProject: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analysis`),
