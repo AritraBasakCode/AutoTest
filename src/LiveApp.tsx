@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   Activity, ArrowRight, ArrowUpRight, Bell, Bug, Check, ChevronDown,
@@ -31,6 +31,8 @@ function App() {
   const [pairingCode, setPairingCode] = useState('')
   const [pairingExpiry, setPairingExpiry] = useState('')
   const [pairingBusy, setPairingBusy] = useState(false)
+  const pairingRequestInFlight = useRef(false)
+  const pairingAutoAttempted = useRef(false)
   const [projectSelecting, setProjectSelecting] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
@@ -342,14 +344,23 @@ function App() {
   }
 
   const createRunnerPairingCode = async () => {
+    if (pairingRequestInFlight.current) return
+    pairingRequestInFlight.current = true
     setPairingBusy(true)
     try {
       const result = await api.createRunnerPairingCode()
       setPairingCode(result.pairing_code)
       setPairingExpiry(result.expires_at)
     } catch (error) { setNotice((error as Error).message) }
-    finally { setPairingBusy(false) }
+    finally { pairingRequestInFlight.current = false; setPairingBusy(false) }
   }
+
+  useEffect(() => {
+    if (!projectDialog) { pairingAutoAttempted.current = false; return }
+    if (!supabaseAuthEnabled || window.autotest || !webSession || pairingBusy || pairingRequestInFlight.current || pairingAutoAttempted.current) return
+    const codeExpired = !pairingCode || !pairingExpiry || Date.parse(pairingExpiry) <= Date.now() + 15_000
+    if (codeExpired) { pairingAutoAttempted.current = true; void createRunnerPairingCode() }
+  }, [projectDialog, webSession, pairingBusy, pairingCode, pairingExpiry])
 
   const addProjectFromRunner = async (runnerId: string, mode: 'single' | 'split') => {
     setProjectSelecting(true)
@@ -485,24 +496,24 @@ function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSes
 
 function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: boolean; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {
   const connected = runners.filter((runner) => !runner.revoked_at)
-  const runnerCommand = navigator.platform.startsWith('Win') ? '.\\autotest-runner-windows.exe' : navigator.platform.startsWith('Mac') ? './autotest-runner-macos' : './autotest-runner-linux'
   const isOnline = (runner: Runner) => Boolean(runner.last_seen_at && Date.now() - Date.parse(runner.last_seen_at) < 30_000)
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <div className="modal runner-connect-modal">
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={18}/></button>
-      <div className="modal-kicker">LOCAL RUNNER</div><h2>Connect a device</h2>
-      <p>Pair the runner on the computer that has your project folders. After it is online, add projects here with the system folder picker—no folder paths to type.</p>
-      <button type="button" className="primary-button" disabled={pairingBusy} onClick={onCreateCode}>{pairingBusy ? 'Creating code…' : pairingCode ? 'Create a new pairing code' : 'Create pairing code'}</button>
-      {pairingCode && <div className="runner-pairing"><span>One-time code · expires {new Date(pairingExpiry).toLocaleTimeString()}</span><strong>{pairingCode}</strong>
-        <p className="runner-pairing-simple">On the computer that has your project, install AutoTest AI once. Then click below to connect it. AutoTest will finish the setup and open this workspace for you.</p>
-        <a className="primary-button runner-pairing-link" href={`autotest-ai://pair?${new URLSearchParams({ server: serverUrl, code: pairingCode, web: window.location.origin }).toString()}`}>Connect this computer</a>
-        <small>Pairing takes a few seconds. You can leave AutoTest running in the background; it will reconnect when you sign in to your computer.</small>
-        <details className="runner-manual-setup"><summary>Having trouble? Use manual setup</summary>
-          <small>Download the runner for this computer, open PowerShell or Terminal in its download folder, and run these commands:</small>
-          <code>{runnerCommand} connect --server "{serverUrl}" --code "{pairingCode}"</code><code>{runnerCommand} run</code>
+      <div className="modal-kicker">LOCAL RUNNER</div><h2>Connect this computer</h2>
+      <p>Use the computer that has your project folders. AutoTest will open the installed app, ask you to approve the connection, and start the runner for you.</p>
+      {pairingBusy && !pairingCode && <div className="runner-pairing"><small>Preparing a secure, one-time connection…</small></div>}
+      {!pairingBusy && !pairingCode && <button type="button" className="primary-button" onClick={onCreateCode}>Try connecting again</button>}
+      {pairingCode && <div className="runner-pairing"><span>Secure connection · expires {new Date(pairingExpiry).toLocaleTimeString()}</span>
+        <a className="primary-button runner-pairing-link" href={`autotest-ai://pair?${new URLSearchParams({ server: serverUrl, code: pairingCode, web: window.location.origin }).toString()}`}>Open AutoTest AI and connect</a>
+        <small>Approve the connection in AutoTest AI. Keep this page open; it will show the device when it comes online. No code copying or terminal commands are needed.</small>
+        <details className="runner-manual-setup"><summary>AutoTest AI did not open?</summary>
+          <small>Install the desktop app on this computer, return to this page, then click “Open AutoTest AI and connect” again. The temporary connection expires in five minutes; use the button below to create a fresh one if needed.</small>
+          <strong>{pairingCode}</strong>
+          <button type="button" className="secondary-button" disabled={pairingBusy} onClick={onCreateCode}>Create a fresh connection</button>
         </details>
       </div>}
-      <div className="runner-installer-note">Don’t have the Windows companion app on the project computer? <a href="https://github.com/AritraBasakCode/AutoTest/releases/latest" target="_blank" rel="noreferrer">Get the installer from Releases</a>. After installation, return here and create a fresh pairing code.</div>
+      <div className="runner-installer-note">Need the desktop app? <a href="https://github.com/AritraBasakCode/AutoTest/releases/latest" target="_blank" rel="noreferrer">Download AutoTest AI for your computer</a>. Install it once, then return here.</div>
       <div className="modal-note">The runner needs Node.js for JavaScript tests. Security scans also need Strix and Docker on the runner device. Native Xcode tests require a Mac with Xcode.</div>
       <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = isOnline(runner); return <div className="runner-row runner-project-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small><div className="runner-project-actions"><button type="button" className="secondary-button" disabled={!online || projectSelecting} onClick={() => onAddProject(runner.id, 'single')}>{projectSelecting ? 'Choose folder…' : 'Choose one project folder'}</button><button type="button" className="secondary-button" disabled={!online || projectSelecting} onClick={() => onAddProject(runner.id, 'split')}>Choose frontend + backend</button></div></div><button type="button" className="secondary-button" onClick={() => onRevoke(runner.id)}>Revoke</button></div> }) : <small>No runners paired yet.</small>}</section>
       <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Close</button></div>

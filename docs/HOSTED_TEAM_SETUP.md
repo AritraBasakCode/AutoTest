@@ -48,23 +48,23 @@ The teammate should not need to use a terminal for normal setup:
 
 1. The workflow `.github/workflows/build-runner.yml` builds runner binaries and desktop installers on native Windows, macOS, and Linux workers.
 2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. The companion downloads runner binaries from the latest release.
-3. Teammates install the installer for their OS once. They sign in to the web app, go to **Connect project**, create a pairing code, and click **Connect this computer** on the computer that has their project folders. The installed app handles pairing, downloads that OS's runner, starts it in the background, and opens the workspace.
+3. Teammates install the installer for their OS once. They sign in to the web app on the computer that has their project folders and open **Connect project**. AutoTest prepares a one-time pairing request; they click **Open AutoTest AI and connect** and approve it in the desktop app. The app downloads that OS's runner and starts it in the background. No terminal commands or code copying are needed.
 
-PowerShell example for the next release (the `runner-v0.1.4` tag has already been used; create a new tag):
+PowerShell example for the next release (the `runner-v0.1.6` tag has already been used; create a new tag):
 
 ```powershell
 git status
 git add -A
 git commit -m "Build cross-platform AutoTest companion"
 git push origin main
-git tag runner-v0.1.5
-git push origin runner-v0.1.5
+git tag runner-v0.1.7
+git push origin runner-v0.1.7
 ```
 
 Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page.
 5. In the web app, choose **Choose one project folder** or **Choose frontend + backend**. The device's native folder picker opens and registers the folder(s). Select the project and run tests. The app stores the runner token locally and starts the runner when the user signs in to the device again.
 
-The browser must be allowed to open the `autotest-ai://` link. If a teammate does not have the companion app, the Releases link provides the installer. macOS builds are not notarized by default, so macOS may show a Gatekeeper warning; configure Apple Developer ID signing and notarization for smoother distribution. Linux users may need to mark the AppImage executable. The **Having trouble? Use manual setup** section remains as a CLI fallback. JavaScript projects need Node.js and a package manager; Swift/Xcode tests need macOS and Xcode; security scans additionally need Strix and Docker.
+The browser must be allowed to open the `autotest-ai://` link. If a teammate does not have the companion app, use the Releases link to install it, then return to the website and create a fresh connection. macOS builds are not notarized by default, so macOS may show a Gatekeeper warning; configure Apple Developer ID signing and notarization for smoother distribution. Linux users may need to mark the AppImage executable. JavaScript projects need Node.js and a package manager; Swift/Xcode tests need macOS and Xcode; security scans additionally need Strix and Docker.
 
 ## Manual runner fallback
 
@@ -82,7 +82,7 @@ Private GitHub repositories are not cloned by the current runner command. Clone 
 ## Operational notes
 
 - A device is considered online when it has sent a heartbeat recently. Only jobs for its registered projects are assigned to it.
-- Revoking a runner invalidates its device token. Pairing codes are single-use and expire after ten minutes.
+- Revoking a runner invalidates its device token. Pairing codes are single-use and expire after five minutes.
 - Run outputs are stored in the shared database. Configure retention, Postgres backups, API rate limits, HTTPS, and account access before inviting the whole team.
 - When `AUTOTEST_WORKSPACE_ID` is set, all authenticated Supabase users in that deployment share one workspace and its projects, runs, logs, and runners. Supabase Auth becomes the membership gate, so disable public sign-ups and invite only teammates. This mode currently has no per-member roles; every invited member can see and manage the shared workspace.
 - Hosted analysis and file discovery are performed by the runner against the current checkout. Automatic test-script setup and source/E2E test drafting run as runner file-operation jobs: the runner reads only requested source context, the backend calls the configured AI provider, and approved test drafts are written by the runner.

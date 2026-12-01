@@ -1644,7 +1644,7 @@ def save_ai_provider_settings(kind: str, payload: AIProviderSettingsRequest) -> 
 @app.post("/api/runners/pair-code")
 def create_runner_pairing_code() -> dict[str, object]:
     code = secrets.token_urlsafe(8).replace("-", "").replace("_", "")[:10].upper()
-    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
     with connect_db() as db:
         db.execute("DELETE FROM runner_pairing_codes WHERE expires_at < ?", (now(),))
         db.execute("INSERT INTO runner_pairing_codes(code_hash,owner_id,expires_at,created_at) VALUES(?,?,?,?)", (hashlib.sha256(code.encode()).hexdigest(), CURRENT_USER.get(), expires, now()))

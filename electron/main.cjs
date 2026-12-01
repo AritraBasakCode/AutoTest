@@ -237,7 +237,6 @@ async function handlePairingUrl(rawUrl) {
       fs.writeFileSync(paths.companionFile, JSON.stringify(profile, null, 2), { mode: 0o600 })
       configureAutoStart(true)
       runRunner(paths, true)
-      await shell.openExternal(web)
     }
   } catch (error) {
     dialog.showErrorBox('AutoTest could not connect this computer', `${error.message}\n\nReturn to the website, create a new pairing code, and try again.`)

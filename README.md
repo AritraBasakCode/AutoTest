@@ -44,12 +44,12 @@ Each teammate signs in to the hosted web app, then pairs a runner on the compute
 
 1. Open the web app URL. Sign in with the account invited by the workspace owner. On first use, open the invitation email, set a password, and sign in.
 2. On the computer that contains the project folders, install the AutoTest AI companion app from the workspace owner's release link. The installer registers the `autotest-ai://` pairing link.
-3. In the web app, choose **Connect project** → **Create pairing code**. Click **Connect this computer** on the same computer where the companion app is installed. Approve the browser prompt to open AutoTest AI. The one-time code expires after 10 minutes.
-4. AutoTest pairs the device, downloads/starts its background runner, and opens the team workspace. A system notification confirms when it is ready. The runner starts when you sign in to that computer in the future.
+3. In the web app, choose **Connect project** on the computer that contains the project folders. AutoTest prepares a one-time connection automatically; click **Open AutoTest AI and connect**, then approve the connection in the desktop app. The request expires after five minutes.
+4. AutoTest pairs the device, downloads and starts its background runner, and the web page shows it when it comes online. No terminal commands or code copying are needed. The runner starts when you sign in to that computer in the future.
 5. In the website, choose **Choose one project folder** or **Choose frontend + backend**. The project computer opens its normal folder picker; no paths need to be typed. The runner analyzes and registers the selected folder(s).
 6. Select the project in the web app. For unit tests, open **Select specific unit test files** and check files to run, or leave them unchecked to run the whole unit-test suite. Choose **Run unit tests**. Expand the run in **Test runs** to see output and failure details.
 
-JavaScript projects need Node.js and a package manager on the project computer. Native Swift/Xcode tests need macOS with Xcode. Security scans additionally need Strix and Docker on that computer. If the app is not installed or the browser cannot open the pairing link, expand **Having trouble? Use manual setup** and use the runner CLI instructions there. The release workflow publishes Windows, macOS, and Linux companion installers and runners.
+JavaScript projects need Node.js and a package manager on the project computer. Native Swift/Xcode tests need macOS with Xcode. Security scans additionally need Strix and Docker on that computer. If the desktop app is not installed, use **Download AutoTest AI for your computer**, install it, return to the web app, and click **Open AutoTest AI and connect**. The release workflow publishes Windows, macOS, and Linux companion installers and runners.
 
 ## Connect and test projects
 
