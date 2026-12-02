@@ -167,7 +167,7 @@ async function downloadRunner(paths, force = false, release = null) {
   if (!force && fs.existsSync(paths.runnerFile)) return paths.runnerFile
   const asset = runnerAssetName()
   const downloadUrl = release?.assetUrls?.[asset]
-    || (release?.tag ? `${RUNNER_RELEASE}/download/${encodeURIComponent(release.tag)}/${encodeURIComponent(asset)}` : `${RUNNER_RELEASE}/latest/download/${encodeURIComponent(asset)}`)
+    || (release?.tag ? `${RUNNER_RELEASES}/download/${encodeURIComponent(release.tag)}/${encodeURIComponent(asset)}` : `${RUNNER_RELEASES}/latest/download/${encodeURIComponent(asset)}`)
   const response = await fetch(downloadUrl, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
   if (!response.ok) {
     if (response.status === 404) throw new Error(`The GitHub release ${release?.tag ? `“${release.tag}”` : 'marked latest'} does not provide “${asset}”. Publish that exact runner asset, then try pairing again.`)
