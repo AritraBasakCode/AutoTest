@@ -201,6 +201,27 @@ function runRunner(paths, savedProfile) {
   if (savedProfile) notify('AutoTest runner is ready', 'This computer is connected. You can choose project folders in your browser.')
 }
 
+function stopRunnerProcess(timeoutMs = 10_000) {
+  const child = runnerProcess
+  if (!child) return Promise.resolve()
+  if (child.exitCode !== null || child.signalCode !== null) {
+    runnerProcess = undefined
+    return Promise.resolve()
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The existing local runner is still shutting down. Close AutoTest AI and try pairing again.')), timeoutMs)
+    const finish = (error) => {
+      clearTimeout(timer)
+      if (runnerProcess === child) runnerProcess = undefined
+      refreshTrayMenu()
+      error ? reject(error) : resolve()
+    }
+    child.once('exit', () => finish())
+    child.once('error', (error) => finish(error))
+    try { child.kill() } catch (error) { finish(error) }
+  })
+}
+
 async function handlePairingUrl(rawUrl) {
   let url
   try { url = new URL(rawUrl) } catch { return }
@@ -225,16 +246,19 @@ async function handlePairingUrl(rawUrl) {
   })
   if (approval.response !== 0) return
 
+  const paths = appPaths()
+  let previousProfile = null
+  try { previousProfile = JSON.parse(fs.readFileSync(paths.companionFile, 'utf8')) } catch {}
   companionMode = true
   stopLocalServices()
-  runnerProcess?.kill()
-  runnerProcess = undefined
-  const paths = appPaths()
   fs.mkdirSync(paths.userData, { recursive: true })
   try {
+    await stopRunnerProcess()
     await createTray()
     const release = await latestRunnerRelease()
-    const executable = await downloadRunner(paths, Boolean(release), release)
+    const runnerMissing = !fs.existsSync(paths.runnerFile)
+    const releaseChanged = Boolean(release?.tag && previousProfile?.runner_release && release.tag !== previousProfile.runner_release)
+    const executable = await downloadRunner(paths, runnerMissing || releaseChanged, release)
     const connected = await new Promise((resolve, reject) => {
       const child = spawn(executable, ['connect', '--server', server, '--code', code, '--name', `${require('node:os').hostname()} (${process.platform})`], { cwd: paths.userData, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
       let errorOutput = ''

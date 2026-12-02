@@ -57,8 +57,8 @@ git status
 git add -A
 git commit -m "Build cross-platform AutoTest companion"
 git push origin main
-git tag runner-v0.1.9
-git push origin runner-v0.1.9
+git tag runner-v0.1.10
+git push origin runner-v0.1.10
 ```
 
 Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page. To republish assets to an existing runner tag, open **Actions → Build local runner → Run workflow**, select `main`, enter the tag (for example `runner-v0.1.9`), and start the run. The workflow checks out that tag, rebuilds all platform files, and uploads them to that release.
