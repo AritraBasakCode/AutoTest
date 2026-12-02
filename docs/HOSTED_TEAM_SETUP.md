@@ -57,8 +57,8 @@ git status
 git add -A
 git commit -m "Build cross-platform AutoTest companion"
 git push origin main
-git tag runner-v0.1.8
-git push origin runner-v0.1.8
+git tag runner-v0.1.9
+git push origin runner-v0.1.9
 ```
 
 Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page.

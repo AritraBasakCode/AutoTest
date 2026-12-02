@@ -1,7 +1,7 @@
 {
   "name": "autotest-ai",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Hosted team testing workspace with cross-platform local runners",
   "author": "AutoTest AI",
   "type": "module",
