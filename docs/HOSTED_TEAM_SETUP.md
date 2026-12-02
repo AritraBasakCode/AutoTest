@@ -47,7 +47,7 @@ Unit-test generation and failed-run explanations use the backend OpenRouter key 
 The teammate should not need to use a terminal for normal setup:
 
 1. The workflow `.github/workflows/build-runner.yml` builds runner binaries and desktop installers on native Windows, macOS, and Linux workers.
-2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. The companion downloads runner binaries from the latest release.
+2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow builds and uploads a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. Publishing a `runner-v*` release manually also starts the workflow. Wait until the **Build local runner** workflow succeeds and confirm the runner assets are listed on the Release page before pairing. The companion downloads runner binaries from the latest release.
 3. Teammates install the installer for their OS once. They sign in to the web app on the computer that has their project folders and open **Connect project**. AutoTest prepares a one-time pairing request; they click **Open AutoTest AI and connect** and approve it in the desktop app. The app downloads that OS's runner and starts it in the background. No terminal commands or code copying are needed.
 
 PowerShell example for the next release (the `runner-v0.1.7` tag has already been used; create a new tag):
@@ -61,7 +61,7 @@ git tag runner-v0.1.9
 git push origin runner-v0.1.9
 ```
 
-Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page.
+Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page. To republish assets to an existing runner tag, open **Actions → Build local runner → Run workflow**, select `main`, enter the tag (for example `runner-v0.1.9`), and start the run. The workflow checks out that tag, rebuilds all platform files, and uploads them to that release.
 5. In the web app, choose **Choose one project folder** or **Choose frontend + backend**. The device's native folder picker opens and registers the folder(s). Select the project and run tests. The app stores the runner token locally and starts the runner when the user signs in to the device again.
 
 The browser must be allowed to open the `autotest-ai://` link. If a teammate does not have the companion app, use the Releases link to install it, then return to the website and create a fresh connection. macOS builds are not notarized by default, so macOS may show a Gatekeeper warning; configure Apple Developer ID signing and notarization for smoother distribution. Linux users may need to mark the AppImage executable. JavaScript projects need Node.js and a package manager; Swift/Xcode tests need macOS and Xcode; security scans additionally need Strix and Docker.

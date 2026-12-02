@@ -2,6 +2,11 @@ name: Build local runner
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing runner tag to build or republish (for example runner-v0.1.9)
+        required: true
+        type: string
   push:
     branches: [main]
     tags: ["runner-v*"]
@@ -15,6 +20,8 @@ on:
       - "package-lock.json"
       - "src/**"
       - ".github/workflows/build-runner.yml"
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -37,6 +44,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -77,6 +86,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -100,7 +111,7 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/runner-v')
+    if: startsWith(github.ref, 'refs/tags/runner-v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'runner-v'))
     needs: [package, companion]
     runs-on: ubuntu-latest
     permissions:
@@ -119,6 +130,7 @@ jobs:
           find artifacts/autotest-companion-* -maxdepth 1 -type f ! -name '*.__uninstaller.exe' -exec cp {} release-files/ \;
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
           files: release-files/*
           make_latest: true
           generate_release_notes: true
