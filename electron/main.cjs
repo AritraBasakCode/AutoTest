@@ -6,7 +6,8 @@ const os = require('node:os')
 const path = require('node:path')
 
 const PROTOCOL = 'autotest-ai'
-const RUNNER_RELEASE = 'https://github.com/AritraBasakCode/AutoTest/releases/latest/download'
+const RUNNER_RELEASES = 'https://github.com/AritraBasakCode/AutoTest/releases'
+const RUNNER_RELEASE_API = 'https://api.github.com/repos/AritraBasakCode/AutoTest/releases/latest'
 let backendProcess
 let viteProcess
 let runnerProcess
@@ -151,18 +152,27 @@ function refreshTrayMenu() {
 
 async function latestRunnerRelease() {
   try {
-    const response = await fetch('https://api.github.com/repos/AritraBasakCode/AutoTest/releases/latest', { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AutoTest-AI-Companion' }, signal: AbortSignal.timeout(8000) })
+    const response = await fetch(RUNNER_RELEASE_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AutoTest-AI-Companion' }, signal: AbortSignal.timeout(8000) })
     if (!response.ok) return null
     const release = await response.json()
-    return typeof release.tag_name === 'string' ? release.tag_name : null
+    if (typeof release.tag_name !== 'string') return null
+    const assetUrls = Object.fromEntries((Array.isArray(release.assets) ? release.assets : [])
+      .filter((asset) => typeof asset?.name === 'string' && typeof asset?.browser_download_url === 'string')
+      .map((asset) => [asset.name, asset.browser_download_url]))
+    return { tag: release.tag_name, assetUrls }
   } catch { return null }
 }
 
-async function downloadRunner(paths, force = false) {
+async function downloadRunner(paths, force = false, release = null) {
   if (!force && fs.existsSync(paths.runnerFile)) return paths.runnerFile
   const asset = runnerAssetName()
-  const response = await fetch(`${RUNNER_RELEASE}/${asset}`, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
-  if (!response.ok) throw new Error(`Could not download the runner (${response.status}). Ask your workspace owner to publish a runner release.`)
+  const downloadUrl = release?.assetUrls?.[asset]
+    || (release?.tag ? `${RUNNER_RELEASE}/download/${encodeURIComponent(release.tag)}/${encodeURIComponent(asset)}` : `${RUNNER_RELEASE}/latest/download/${encodeURIComponent(asset)}`)
+  const response = await fetch(downloadUrl, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
+  if (!response.ok) {
+    if (response.status === 404) throw new Error(`The GitHub release ${release?.tag ? `“${release.tag}”` : 'marked latest'} does not provide “${asset}”. Publish that exact runner asset, then try pairing again.`)
+    throw new Error(`Could not download “${asset}” from GitHub (HTTP ${response.status}). Check your internet connection and try pairing again.`)
+  }
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > 250_000_000) throw new Error('The runner download is larger than expected. Please contact your workspace owner.')
   const bytes = Buffer.from(await response.arrayBuffer())
@@ -224,7 +234,7 @@ async function handlePairingUrl(rawUrl) {
   try {
     await createTray()
     const release = await latestRunnerRelease()
-    const executable = await downloadRunner(paths, Boolean(release))
+    const executable = await downloadRunner(paths, Boolean(release), release)
     const connected = await new Promise((resolve, reject) => {
       const child = spawn(executable, ['connect', '--server', server, '--code', code, '--name', `${require('node:os').hostname()} (${process.platform})`], { cwd: paths.userData, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
       let errorOutput = ''
@@ -233,7 +243,7 @@ async function handlePairingUrl(rawUrl) {
       child.on('close', (exitCode) => exitCode === 0 ? resolve(true) : reject(new Error(errorOutput.trim() || `Pairing failed (exit code ${exitCode}). The code may have expired.`)))
     })
     if (connected) {
-      const profile = { server, web, runner_release: release, paired_at: new Date().toISOString() }
+      const profile = { server, web, runner_release: release?.tag ?? null, paired_at: new Date().toISOString() }
       fs.writeFileSync(paths.companionFile, JSON.stringify(profile, null, 2), { mode: 0o600 })
       configureAutoStart(true)
       runRunner(paths, true)
@@ -292,10 +302,10 @@ app.whenReady().then(async () => {
     companionMode = true
     await createTray()
     const release = await latestRunnerRelease()
-    if (release && release !== savedProfile.runner_release) {
+    if (release && release.tag !== savedProfile.runner_release) {
       try {
-        await downloadRunner(paths, true)
-        savedProfile.runner_release = release
+        await downloadRunner(paths, true, release)
+        savedProfile.runner_release = release.tag
         fs.writeFileSync(paths.companionFile, JSON.stringify(savedProfile, null, 2), { mode: 0o600 })
       } catch (error) { notify('AutoTest runner update skipped', error.message) }
     }

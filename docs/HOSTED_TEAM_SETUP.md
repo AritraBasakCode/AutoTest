@@ -50,15 +50,15 @@ The teammate should not need to use a terminal for normal setup:
 2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow creates a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. The companion downloads runner binaries from the latest release.
 3. Teammates install the installer for their OS once. They sign in to the web app on the computer that has their project folders and open **Connect project**. AutoTest prepares a one-time pairing request; they click **Open AutoTest AI and connect** and approve it in the desktop app. The app downloads that OS's runner and starts it in the background. No terminal commands or code copying are needed.
 
-PowerShell example for the next release (the `runner-v0.1.6` tag has already been used; create a new tag):
+PowerShell example for the next release (the `runner-v0.1.7` tag has already been used; create a new tag):
 
 ```powershell
 git status
 git add -A
 git commit -m "Build cross-platform AutoTest companion"
 git push origin main
-git tag runner-v0.1.7
-git push origin runner-v0.1.7
+git tag runner-v0.1.8
+git push origin runner-v0.1.8
 ```
 
 Check `git status` before staging and make sure no private `.env` files or API keys are included. Use a new, unused tag for each release. GitHub Actions runs the three OS builds and publishes the release assets; check the workflow run before sharing the Release page.
