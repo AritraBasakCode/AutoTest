@@ -32,6 +32,12 @@ function appPaths() {
   }
 }
 
+function runnerFileForRelease(paths, releaseTag) {
+  const suffix = typeof releaseTag === 'string' ? releaseTag.replace(/[^a-zA-Z0-9._-]/g, '_') : ''
+  const filename = `autotest-runner${suffix ? `-${suffix}` : ''}${process.platform === 'win32' ? '.exe' : ''}`
+  return path.join(paths.userData, filename)
+}
+
 function ensureUserConfig(paths) {
   fs.mkdirSync(paths.userData, { recursive: true })
   if (fs.existsSync(paths.configFile)) return
@@ -256,9 +262,9 @@ async function handlePairingUrl(rawUrl) {
     await stopRunnerProcess()
     await createTray()
     const release = await latestRunnerRelease()
+    paths.runnerFile = runnerFileForRelease(paths, release?.tag || previousProfile?.runner_release)
     const runnerMissing = !fs.existsSync(paths.runnerFile)
-    const releaseChanged = Boolean(release?.tag && previousProfile?.runner_release && release.tag !== previousProfile.runner_release)
-    const executable = await downloadRunner(paths, runnerMissing || releaseChanged, release)
+    const executable = await downloadRunner(paths, runnerMissing, release)
     const connected = await new Promise((resolve, reject) => {
       const child = spawn(executable, ['connect', '--server', server, '--code', code, '--name', `${require('node:os').hostname()} (${process.platform})`], { cwd: paths.userData, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
       let errorOutput = ''
@@ -267,7 +273,7 @@ async function handlePairingUrl(rawUrl) {
       child.on('close', (exitCode) => exitCode === 0 ? resolve(true) : reject(new Error(errorOutput.trim() || `Pairing failed (exit code ${exitCode}). The code may have expired.`)))
     })
     if (connected) {
-      const profile = { server, web, runner_release: release?.tag ?? null, paired_at: new Date().toISOString() }
+      const profile = { server, web, runner_release: release?.tag ?? previousProfile?.runner_release ?? null, paired_at: new Date().toISOString() }
       fs.writeFileSync(paths.companionFile, JSON.stringify(profile, null, 2), { mode: 0o600 })
       configureAutoStart(true)
       runRunner(paths, true)
@@ -318,6 +324,7 @@ app.whenReady().then(async () => {
 
   let savedProfile
   try { savedProfile = JSON.parse(fs.readFileSync(paths.companionFile, 'utf8')) } catch {}
+  if (savedProfile?.runner_release) paths.runnerFile = runnerFileForRelease(paths, savedProfile.runner_release)
   if (pendingDeepLink) {
     const link = pendingDeepLink
     pendingDeepLink = undefined
@@ -328,7 +335,9 @@ app.whenReady().then(async () => {
     const release = await latestRunnerRelease()
     if (release && release.tag !== savedProfile.runner_release) {
       try {
-        await downloadRunner(paths, true, release)
+        const updatedPaths = { ...paths, runnerFile: runnerFileForRelease(paths, release.tag) }
+        await downloadRunner(updatedPaths, !fs.existsSync(updatedPaths.runnerFile), release)
+        paths.runnerFile = updatedPaths.runnerFile
         savedProfile.runner_release = release.tag
         fs.writeFileSync(paths.companionFile, JSON.stringify(savedProfile, null, 2), { mode: 0o600 })
       } catch (error) { notify('AutoTest runner update skipped', error.message) }
