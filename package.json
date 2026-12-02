@@ -1,7 +1,7 @@
 {
   "name": "autotest-ai",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Hosted team testing workspace with cross-platform local runners",
   "author": "AutoTest AI",
   "type": "module",
@@ -45,6 +45,6 @@
     "win": { "target": ["nsis"] },
     "mac": { "target": ["dmg", "zip"] },
     "linux": { "target": ["AppImage"], "mimeTypes": ["x-scheme-handler/autotest-ai"] },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true }
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "include": "build/installer.nsh" }
   }
 }
