@@ -10,6 +10,7 @@ on:
       - "backend/app/main.py"
       - "backend/requirements.txt"
       - "electron/**"
+      - "build/installer.nsh"
       - "package.json"
       - "package-lock.json"
       - "src/**"
