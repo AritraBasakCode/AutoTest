@@ -79,6 +79,36 @@ AI_CONFIGS: dict[str, dict[str, str]] = {
     "e2e": {"provider": "gemini", "api_key": GEMINI_API_KEY, "model": saved_ai_setting("E2E_TEST_AI_MODEL", GEMINI_MODEL), "base_url": ""},
     "security": {"provider": "gemini", "api_key": GEMINI_API_KEY, "model": saved_ai_setting("SECURITY_TEST_AI_MODEL", GEMINI_MODEL), "base_url": ""},
 }
+DEFAULT_UNIT_TEST_TEMPLATES = (
+    {
+        "id": "login-credentials",
+        "title": "Login and credentials",
+        "description": "Successful login, invalid credentials, safe errors, and configured retry limits.",
+        "instructions": "Test successful authentication and invalid credentials. Check that failures do not reveal whether an account exists or expose secrets. Cover retry limits, lockout, and retry reset only if the supplied code implements them. Mock password storage, hashing, persistence, and clocks at the project’s existing boundaries; never use real accounts or network services.",
+        "sort_order": 10,
+    },
+    {
+        "id": "otp-lifecycle",
+        "title": "OTP lifecycle",
+        "description": "OTP creation, valid and invalid verification, expiry, reuse, resend, and limits.",
+        "instructions": "Test OTP generation using deterministic mocks or injected randomness; do not make statistical randomness assertions. Cover acceptance of a valid code, rejection of an invalid code, expiry including the boundary where practical, and rejection of reused/consumed codes. Cover resend invalidation and attempt/rate limits only when implemented in the supplied code. Mock clocks, storage, and email/SMS delivery; do not send real messages or contact services.",
+        "sort_order": 20,
+    },
+    {
+        "id": "api-access-validation",
+        "title": "API access and validation",
+        "description": "Authentication/authorization, invalid input, response contracts, and expected errors.",
+        "instructions": "Test the supplied API handler or service’s authenticated and unauthenticated behavior, authorization decisions, malformed/missing input, expected status/result shape, and handled dependency failures where applicable. Mock repositories and outbound clients; do not make network calls or require a live database. Only cover behavior shown in the supplied source and helpers.",
+        "sort_order": 30,
+    },
+    {
+        "id": "service-edge-cases",
+        "title": "Service edge cases",
+        "description": "Empty, missing, boundary, and failure inputs for the selected service.",
+        "instructions": "Test the selected service’s meaningful empty, missing, malformed, and boundary inputs plus its documented error handling. Mock external dependencies. Do not invent requirements or expected values; derive assertions only from the supplied code and existing test examples.",
+        "sort_order": 40,
+    },
+)
 FRONTEND_ORIGINS = [origin.strip() for origin in (os.environ.get("AUTOTEST_FRONTEND_ORIGINS", "*").strip() or "*").split(",") if origin.strip()]
 SCRIPT_NAME = re.compile(r"^[A-Za-z0-9:_-]{1,80}$")
 
@@ -101,6 +131,20 @@ CURRENT_PROXY_TOKEN_HASH: contextvars.ContextVar[str | None] = contextvars.Conte
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def seed_unit_test_templates(db) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS test_templates (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+        instructions TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE
+    )""")
+    for template in DEFAULT_UNIT_TEST_TEMPLATES:
+        db.execute("""INSERT INTO test_templates(id,title,description,instructions,sort_order,enabled)
+            VALUES(?,?,?,?,?,TRUE)
+            ON CONFLICT(id) DO UPDATE SET title=excluded.title, description=excluded.description,
+            instructions=excluded.instructions, sort_order=excluded.sort_order, enabled=TRUE""",
+            (template["id"], template["title"], template["description"], template["instructions"], template["sort_order"]))
 
 
 def supabase_user_id(access_token: str) -> str:
@@ -250,6 +294,7 @@ def initialize_db() -> None:
             db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
             db.execute("ALTER TABLE runner_tasks ALTER COLUMN project_id DROP NOT NULL")
             db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
+            seed_unit_test_templates(db)
         return
     with connect_db() as db:
         db.executescript("""
@@ -350,6 +395,7 @@ def initialize_db() -> None:
         # This is a single-user desktop workspace. Preserve projects from older
         # local/web builds by bringing them into the local workspace.
         db.execute("UPDATE projects SET owner_id=?", ("local",))
+        seed_unit_test_templates(db)
 
 
 def detect_manager(root: Path) -> str:
@@ -926,6 +972,7 @@ class ExplainRequest(BaseModel):
 class GenerateTestsRequest(BaseModel):
     source_file: str = Field(min_length=1, max_length=500)
     codebase: Literal["frontend", "backend", "single"] = "single"
+    template_id: str | None = Field(default=None, max_length=80)
 
 
 class GenerateE2ETestsRequest(BaseModel):
@@ -1581,6 +1628,23 @@ def capabilities() -> dict[str, object]:
     return {"supported_projects": ["JavaScript", "TypeScript", "React Native", "Swift Package", "Xcode source analysis"], "security_adapter": "Strix", "security_available": bool(AI_CONFIGS["security"]["api_key"] and shutil.which("strix") and docker_ready()) if not hosted else bool(GEMINI_API_KEY), "security_max_budget_usd": STRIX_MAX_BUDGET_USD, "database": "PostgreSQL" if DATABASE_URL else "SQLite local file", "timeout_seconds": RUN_TIMEOUT_SECONDS}
 
 
+@app.get("/api/test-templates")
+def list_test_templates() -> list[dict[str, object]]:
+    with connect_db() as db:
+        rows = db.execute("SELECT id,title,description,sort_order FROM test_templates WHERE enabled=TRUE ORDER BY sort_order,id").fetchall()
+    return [dict(row) for row in rows]
+
+
+def selected_unit_test_template(template_id: str | None) -> dict[str, object] | None:
+    if not template_id:
+        return None
+    with connect_db() as db:
+        row = db.execute("SELECT id,title,description,instructions FROM test_templates WHERE id=? AND enabled=TRUE", (template_id,)).fetchone()
+    if not row:
+        raise HTTPException(422, "That reusable test template is no longer available. Refresh the page and choose another template.")
+    return dict(row)
+
+
 @app.get("/api/settings/gemini")
 def gemini_settings() -> dict[str, object]:
     return {"configured": bool(GEMINI_API_KEY), "model": GEMINI_MODEL}
@@ -1954,6 +2018,8 @@ async def select_project_from_runner(runner_id: str, payload: RunnerProjectSelec
 
 async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateTestsRequest) -> dict[str, object]:
     context = await queue_runner_task(project, "read-unit-context", {"source_file": payload.source_file, "codebase": payload.codebase}, timeout=180)
+    template = selected_unit_test_template(payload.template_id)
+    template_guidance = f"Reusable test template: {template['title']}\nTemplate cases: {template['description']}\nInstructions: {template['instructions']}\nApply only cases supported by the supplied source. If the selected source does not implement the behavior, do not invent an API or test; focus on the relevant subset.\n" if template else ""
     source_text = str(context.get("source_text", ""))
     relative = str(context.get("source_file", payload.source_file))
     swift_source = bool(context.get("swift"))
@@ -1975,7 +2041,7 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         module_match = re.search(r"\.target\s*\(\s*name\s*:\s*\"([^\"]+)\"", manifest)
         package_match = re.search(r"Package\s*\(\s*name\s*:\s*\"([^\"]+)\"", manifest)
         module_name = re.sub(r"[^A-Za-z0-9_]", "", (module_match.group(1) if module_match else package_match.group(1) if package_match else "AppModule").replace("-", "_")) or "AppModule"
-        prompt = f'''Create a focused runnable Swift unit test for Swift Package Manager. Use XCTest unless supplied examples establish Swift Testing conventions. Import `@testable import {module_name}` and call only APIs shown in source. Include useful normal, boundary and error assertions; do not invent APIs, use network calls, or modify production code. Return JSON only with a `content` key containing the complete test source; no markdown fences.\nPackage.swift:\n{manifest}\nSource path: {relative}\nSource:\n{source_text}\nExisting test examples:\n{existing}'''
+        prompt = f'''Create a focused runnable Swift unit test for Swift Package Manager. Use XCTest unless supplied examples establish Swift Testing conventions. Import `@testable import {module_name}` and call only APIs shown in source. Include useful normal, boundary and error assertions; do not invent APIs, use network calls, or modify production code. Return JSON only with a `content` key containing the complete test source; no markdown fences.\n{template_guidance}\nPackage.swift:\n{manifest}\nSource path: {relative}\nSource:\n{source_text}\nExisting test examples:\n{existing}'''
         output_dir = f"Tests/{target_name}"
         extension = "swift"
         filename = f"{Path(relative).stem}Tests.swift"
@@ -1988,9 +2054,11 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         output_dir = Path(str(examples[0].get("path"))).parent.as_posix() if examples and isinstance(examples[0], dict) else "src/tests"
         relative_import = os.path.relpath(Path(relative).with_suffix(""), Path(output_dir)).replace("\\", "/")
         compact = {"name": package.get("name"), "type": package.get("type"), "react_native": "react-native" in dependencies, "scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "jest_settings": compact_jest_settings(package), "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
-        prompt = f'''Generate one runnable {framework} unit test for the supplied source. Use only APIs and behavior shown. Match supplied examples/config; add normal/error/boundary assertions. No network access, invented exports, skipped tests, TODOs, or production changes. For Jest, every jest.mock factory must be self-contained: do not reference imports or variables declared outside that factory (Jest hoists these calls); require dependencies inside the factory or use a local mock component. For React Native, mock native-only providers and modules in a Jest-safe way and follow the project's existing setup. Use valid JavaScript/TypeScript/JSX syntax. Return JSON only: {{"content":"complete test source"}}. Keep it focused.\nProject settings:\n{json.dumps(compact, separators=(',', ':'))}\nTest configuration:\n{config_text or 'None detected.'}\nExisting test examples:\n{existing or 'None found.'}\nSource path: {relative}\nSuggested relative import: {relative_import}\nSource code:\n{source_text}\nThe test must actually contain assertions and must not claim execution.'''
+        prompt = f'''Generate one runnable {framework} unit test for the supplied source. Use only APIs and behavior shown. Match supplied examples/config; add normal/error/boundary assertions. No network access, invented exports, skipped tests, TODOs, or production changes. For Jest, every jest.mock factory must be self-contained: do not reference imports or variables declared outside that factory (Jest hoists these calls); require dependencies inside the factory or use a local mock component. For React Native, mock native-only providers and modules in a Jest-safe way and follow the project's existing setup. Use valid JavaScript/TypeScript/JSX syntax. Return JSON only: {{"content":"complete test source"}}. Keep it focused.\n{template_guidance}\nProject settings:\n{json.dumps(compact, separators=(',', ':'))}\nTest configuration:\n{config_text or 'None detected.'}\nExisting test examples:\n{existing or 'None found.'}\nSource path: {relative}\nSuggested relative import: {relative_import}\nSource code:\n{source_text}\nThe test must actually contain assertions and must not claim execution.'''
     result = parse_model_json(await asyncio.to_thread(unit_json, prompt, 2400))
     content = str(result.get("content", "")).strip()
+    if template:
+        content = f"// AutoTest reusable template: {template['title']} ({template['id']})\n{content}"
     has_case = (re.search(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(", content) is not None or "@Test" in content) if swift_source else re.search(r"\b(?:it|test)(?:\.each)?\s*\(", content) is not None
     has_assertion = re.search(r"\b(?:XCTAssert\w*|expect|assert)\s*\(|#expect\s*\(", content) is not None
     if not content or not has_case or not has_assertion or re.search(r"\b(?:it|test|describe)\.(?:skip|only|todo)\b", content):
@@ -2022,7 +2090,7 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         validation = await validate_on_runner(content)
     else:
         content, validation = await validate_unit_draft_with_repair(content, framework, validate_on_runner)
-    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
+    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "validation": validation}
 
 
 async def generate_e2e_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateE2ETestsRequest) -> dict[str, str]:
@@ -2081,6 +2149,8 @@ async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) ->
         raise HTTPException(422, "Choose an application source file to test. Existing tests and Jest, Babel, Metro, or similar config files cannot be used as source targets.")
     if not AI_CONFIGS["unit"]["api_key"]:
         raise HTTPException(503, "Set up the Unit-test AI provider in App settings before generating tests.")
+    template = selected_unit_test_template(payload.template_id)
+    template_guidance = f"Reusable test template: {template['title']}\nTemplate cases: {template['description']}\nInstructions: {template['instructions']}\nApply only cases supported by the supplied source. If the selected source does not implement the behavior, do not invent an API or test; focus on the relevant subset.\n" if template else ""
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
         return await generate_unit_test_via_runner(project, payload)
     root = selected_codebase_root(project, payload.codebase)
@@ -2132,6 +2202,7 @@ async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) ->
         package_match = re.search(r"Package\s*\(\s*name\s*:\s*\"([^\"]+)\"", manifest)
         module_name = re.sub(r"[^A-Za-z0-9_]", "", (module_target_match.group(1) if module_target_match else package_match.group(1) if package_match else root.name).replace("-", "_")) or "AppModule"
         prompt = f'''Create a focused, runnable Swift unit test file for Swift Package Manager. Use XCTest unless the existing examples and manifest establish Swift Testing conventions. Import the actual module as `@testable import {module_name}` and only call symbols visible in the supplied source. Include meaningful assertions for specified behavior, edge cases and errors; do not invent APIs, add network calls, or modify production code. Follow the existing test target conventions and return a JSON object with only "content" (the complete Swift test source), without markdown fences.
+{template_guidance}
 
 Package.swift:\n{manifest}
 Source path: {relative}
@@ -2149,6 +2220,7 @@ Existing tests:\n{"".join(existing_tests)}'''
         relative_import = os.path.relpath(source.with_suffix(""), root / output_dir).replace("\\", "/")
         compact_package = {"name": package.get("name"), "type": package.get("type"), "react_native": "react-native" in dependencies, "test_scripts": {k: v for k, v in (package.get("scripts") or {}).items() if "test" in k.lower()}, "jest_settings": compact_jest_settings(package), "test_dependencies": {k: v for k, v in dependencies.items() if k.lower() in {"jest", "vitest", "ts-jest", "@swc/jest", "@testing-library/jest-dom", "@testing-library/react", "@testing-library/react-native", "supertest"}}}
         prompt = f'''Generate ONE runnable {framework} unit test for the supplied source module. Use only APIs and behaviors shown in the source. Match the supplied test example/config, include a few meaningful normal/error/boundary assertions, and avoid network access, invented exports, skipped tests, TODOs, and production changes. Use the suggested relative import. For Jest, every jest.mock factory must be self-contained: never reference imports or variables declared outside the factory (Jest hoists these calls); require dependencies inside the factory or use a local mock component. For React Native, mock native-only providers and modules in a Jest-safe way and follow the project's existing setup. Use valid JavaScript/TypeScript/JSX syntax. Return JSON only: {{"content":"complete test source"}}. Keep it focused and short.
+{template_guidance}
 
 Relevant package settings:\n{json.dumps(compact_package, separators=(",", ":"))}
 Test configuration examples:\n{"".join(test_config_examples) if test_config_examples else "No separate test configuration file was detected."}
@@ -2160,6 +2232,8 @@ Important: do not claim the generated test has been executed. The user will revi
         response_text = await asyncio.to_thread(unit_json, prompt, 2400)
     result = parse_model_json(response_text)
     content = str(result.get("content", "")).strip()
+    if template:
+        content = f"// AutoTest reusable template: {template['title']} ({template['id']})\n{content}"
     if not content:
         raise HTTPException(502, "Nemotron could not produce a complete test draft. No project files were changed; try a smaller source file or retry.")
     if swift_source:
@@ -2193,7 +2267,7 @@ Important: do not claim the generated test has been executed. The user will revi
         validation = await validate_local(content)
     else:
         content, validation = await validate_unit_draft_with_repair(content, framework, validate_local)
-    return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "validation": validation}
+    return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "validation": validation}
 
 
 @app.post("/api/projects/{project_id}/generate-e2e-tests")

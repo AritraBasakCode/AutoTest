@@ -22,6 +22,7 @@
 :root[data-theme="dark"] .metric-card,
 :root[data-theme="dark"] .test-card,
 :root[data-theme="dark"] .test-generator,
+:root[data-theme="dark"] .unit-template-picker,
 :root[data-theme="dark"] .more-runs,
 :root[data-theme="dark"] .welcome-card,
 :root[data-theme="dark"] .setup-tests-button,
@@ -78,6 +79,7 @@
 :root[data-theme="dark"] .modal select,
 :root[data-theme="dark"] .generator-controls input,
 :root[data-theme="dark"] .generator-controls select,
+:root[data-theme="dark"] .unit-template-picker select,
 :root[data-theme="dark"] .e2e-flow-input,
 :root[data-theme="dark"] .folder-selected input,
 :root[data-theme="dark"] .project-picker select { background: #19191c; border-color: #404047; color: #eeeeF2; }
