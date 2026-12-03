@@ -7,7 +7,7 @@ import {
   Settings2, Shield, Sparkles, Sun, Moon, TerminalSquare, X, Zap,
 } from 'lucide-react'
 import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type Run, type Runner } from './api'
-import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn, signOut, supabaseAuthEnabled, supabaseAuthRequired, type WebSession } from './auth'
+import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn, signOut, signUp, supabaseAuthEnabled, supabaseAuthRequired, type WebSession } from './auth'
 import './loading.css'
 
 type KindFilter = 'all' | Run['kind']
@@ -514,6 +514,7 @@ function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSes
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [passwordSetup, setPasswordSetup] = useState(authLinkFlow() !== null)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const submit = async (event: FormEvent) => {
@@ -522,11 +523,15 @@ function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSes
     setMessage('')
     try {
       if (passwordSetup) onAuthenticated(await setAccountPassword(password))
-      else onAuthenticated(await signIn(email.trim(), password))
+      else if (authMode === 'signup') {
+        const session = await signUp(email.trim(), password)
+        if (session) onAuthenticated(session)
+        else setMessage('Account created. Check your email for a confirmation link, then sign in.')
+      } else onAuthenticated(await signIn(email.trim(), password))
     } catch (error) { setMessage((error as Error).message) }
     finally { setBusy(false) }
   }
-  return <main className="workspace-auth-screen"><form className="workspace-auth-card" onSubmit={submit}><div className="brand-mark"><Command size={16}/></div><div className="modal-kicker">AUTOTEST AI WORKSPACE</div><h1>{passwordSetup ? 'Set your password' : 'Sign in'}</h1><p>{passwordSetup ? 'Choose a password to activate your invited workspace account.' : 'Sign in to access your team’s projects and test history. Workspace access is invitation-only; ask the owner to invite you.'}</p>{!passwordSetup && <><label htmlFor="workspace-email">Email</label><input id="workspace-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)}/></>}<label htmlFor="workspace-password">{passwordSetup ? 'New password' : 'Password'}</label><div className="workspace-password-field"><input id="workspace-password" type={showPassword ? 'text' : 'password'} autoComplete={passwordSetup ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)}/><button type="button" className="workspace-password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div>{message && <div className="workspace-auth-message">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? <LoadingIndicator label="Please wait…" compact/> : passwordSetup ? 'Set password and continue' : 'Sign in'}</button>{passwordSetup && <button type="button" className="text-button" onClick={() => { setPasswordSetup(false); setPassword(''); setMessage('') }}>Back to sign in</button>}</form></main>
+  return <main className="workspace-auth-screen"><form className="workspace-auth-card" onSubmit={submit}><div className="brand-mark"><Command size={16}/></div><div className="modal-kicker">AUTOTEST AI WORKSPACE</div><h1>{passwordSetup ? 'Set your password' : authMode === 'signup' ? 'Create your account' : 'Sign in'}</h1><p>{passwordSetup ? 'Choose a password to activate your invited workspace account.' : authMode === 'signup' ? 'Create an account with your email. If email confirmation is enabled, we’ll send you a link before you can sign in.' : 'Sign in to access your team’s projects and test history.'}</p>{!passwordSetup && <><label htmlFor="workspace-email">Email</label><input id="workspace-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)}/></>}<label htmlFor="workspace-password">{passwordSetup || authMode === 'signup' ? 'New password' : 'Password'}</label><div className="workspace-password-field"><input id="workspace-password" type={showPassword ? 'text' : 'password'} autoComplete={passwordSetup || authMode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)}/><button type="button" className="workspace-password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div>{message && <div className="workspace-auth-message">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? <LoadingIndicator label="Please wait…" compact/> : passwordSetup ? 'Set password and continue' : authMode === 'signup' ? 'Create account' : 'Sign in'}</button>{!passwordSetup && <button type="button" className="text-button" onClick={() => { setAuthMode((mode) => mode === 'signup' ? 'signin' : 'signup'); setMessage('') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>}{passwordSetup && <button type="button" className="text-button" onClick={() => { setPasswordSetup(false); setPassword(''); setMessage('') }}>Back to sign in</button>}</form></main>
 }
 
 function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, revokingRunnerId, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: boolean; revokingRunnerId: string; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {

@@ -66,9 +66,12 @@ export async function signIn(email: string, password: string): Promise<WebSessio
 }
 
 export async function signUp(email: string, password: string): Promise<WebSession | null> {
-  const session = await authRequest<WebSession>('signup', { email, password })
-  if (session.access_token) saveSession(session)
-  return session.access_token ? session : null
+  const redirectTo = typeof window === 'undefined' ? '' : `?redirect_to=${encodeURIComponent(window.location.origin)}`
+  const session = await authRequest<Partial<WebSession>>(`signup${redirectTo}`, { email, password })
+  if (!session.access_token || !session.refresh_token || !session.user?.id) return null
+  const authenticatedSession = session as WebSession
+  saveSession(authenticatedSession)
+  return authenticatedSession
 }
 
 export async function signOut(): Promise<void> {
