@@ -76,10 +76,16 @@ export async function signUp(email: string, password: string): Promise<WebSessio
 
 export async function signOut(): Promise<void> {
   const session = readSession()
-  if (session?.access_token) {
-    await fetch(`${SUPABASE_URL}/auth/v1/logout`, { method: 'POST', headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` } }).catch(() => undefined)
-  }
+  // Clear the browser session first so a slow/unavailable Supabase logout
+  // endpoint cannot leave the user stuck inside the workspace.
   saveSession(null)
+  if (session?.access_token) {
+    void fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` },
+      keepalive: true,
+    }).catch(() => undefined)
+  }
 }
 
 export async function getAccessToken(): Promise<string | null> {

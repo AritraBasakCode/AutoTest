@@ -154,10 +154,14 @@ function App() {
   }, [loadProjects, webSession])
 
   useEffect(() => {
+    if (supabaseAuthEnabled && !webSession) {
+      setRuns([])
+      return
+    }
     loadRuns().catch((error: Error) => setNotice(error.message))
     const timer = window.setInterval(() => loadRuns().catch(() => undefined), 1800)
     return () => window.clearInterval(timer)
-  }, [loadRuns])
+  }, [loadRuns, webSession])
 
   useEffect(() => {
     if (!selectedId) { setAnalysis(null); return }
@@ -435,8 +439,8 @@ function App() {
 
   if (supabaseAuthEnabled && !authReady) return <main className="workspace-auth-loading"><LoadingIndicator label="Loading your workspace…"/></main>
   if (supabaseAuthRequired && !supabaseAuthEnabled) return <main className="workspace-auth-screen"><section className="workspace-auth-card"><div className="modal-kicker">WORKSPACE SIGN-IN UNAVAILABLE</div><h1>Supabase needs configuration</h1><p>Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in the hosted frontend, then redeploy. Team access is disabled until Supabase is configured.</p></section></main>
-  if (workspaceLoading) return <main className="workspace-auth-loading"><LoadingIndicator label="Loading your workspace…"/></main>
   if (supabaseAuthEnabled && !webSession) return <WorkspaceLogin onAuthenticated={setWebSession}/>
+  if (workspaceLoading) return <main className="workspace-auth-loading"><LoadingIndicator label="Loading your workspace…"/></main>
 
   return <div className="app-shell">
     <aside className="sidebar">
