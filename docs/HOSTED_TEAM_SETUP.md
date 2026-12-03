@@ -17,7 +17,6 @@
    - `AUTOTEST_FRONTEND_ORIGINS=https://your-web-app.example`
    - `SUPABASE_URL=https://<project-ref>.supabase.co`
    - `SUPABASE_PUBLISHABLE_KEY=<publishable-key>`
-   - `AUTOTEST_WORKSPACE_ID=<stable-team-id>` (use the same value on all backend instances to share one project/run/runner workspace)
    - `DATABASE_URL=<Supabase PostgreSQL connection string>`
    - `GEMINI_API_KEY=<team Gemini key>`
    - `OPENROUTER_API_KEY=<team OpenRouter key>` (used for unit-test generation and run explanations)
@@ -83,8 +82,9 @@ Private GitHub repositories are not cloned by the current runner command. Clone 
 
 - A device is considered online when it has sent a heartbeat recently. Only jobs for its registered projects are assigned to it.
 - Revoking a runner invalidates its device token. Pairing codes are single-use and expire after five minutes.
-- Run outputs are stored in the shared database. Configure retention, Postgres backups, API rate limits, HTTPS, and account access before inviting the whole team.
-- When `AUTOTEST_WORKSPACE_ID` is set, all authenticated Supabase users in that deployment share one workspace and its projects, runs, logs, and runners. Supabase Auth becomes the membership gate, so disable public sign-ups and invite only teammates. This mode currently has no per-member roles; every invited member can see and manage the shared workspace.
+- Run outputs are stored in the shared database, but projects, runs, logs, and runners are scoped to the Supabase user who owns them. Configure retention, Postgres backups, API rate limits, and HTTPS before inviting the whole team.
+- Public self-signup is supported. Anyone who can reach the site can create an account; restrict Supabase signups or add an email allowlist if access should be limited to your team.
+- Before this per-account scoping change, hosted records may have been saved under the shared `workspace:<AUTOTEST_WORKSPACE_ID>` owner. Their original user cannot be inferred from the database. Assign those legacy records to the intended account before deploying if you need to preserve them; otherwise they will no longer appear in users' project lists.
 - Hosted analysis and file discovery are performed by the runner against the current checkout. Automatic test-script setup and source/E2E test drafting run as runner file-operation jobs: the runner reads only requested source context, the backend calls the configured AI provider, and approved test drafts are written by the runner.
 - The current runner also supports refreshing project analysis on demand. If an older runner reports `Unsupported runner task: analyze-project`, update it to the latest published release; until then, the app may show its previously saved test-file list.
 - The project picker requires a runner release that supports the `select-project` task. Update old runners before using the web folder-picker buttons.

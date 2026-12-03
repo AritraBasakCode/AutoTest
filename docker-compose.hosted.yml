@@ -8,7 +8,6 @@ services:
       PORT: "8000"
       AUTOTEST_DEPLOYMENT: web
       AUTOTEST_FRONTEND_ORIGINS: ${AUTOTEST_FRONTEND_ORIGINS:?Set the public HTTPS origin, e.g. https://autotest.example.com}
-      AUTOTEST_WORKSPACE_ID: ${AUTOTEST_WORKSPACE_ID:?Set a stable shared team ID}
       SUPABASE_URL: ${SUPABASE_URL:?Set the Supabase project URL}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Set the Supabase publishable key}
       DATABASE_URL: ${DATABASE_URL:?Set the Supabase Postgres connection string}

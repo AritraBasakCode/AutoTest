@@ -37,7 +37,6 @@ DB_PATH = Path(os.environ.get("AUTOTEST_DB_PATH", DATA_DIR / "autotest.sqlite3")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_PUBLISHABLE_KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
-AUTOTEST_WORKSPACE_ID = os.environ.get("AUTOTEST_WORKSPACE_ID", "").strip()
 MAX_LOG_BYTES = 1_500_000
 RUN_TIMEOUT_SECONDS = int(os.environ.get("AUTOTEST_RUN_TIMEOUT_SECONDS", "900"))
 try:
@@ -144,10 +143,9 @@ async def require_local_app_token(request: Request, call_next):
                 return JSONResponse({"detail": "Sign in to the AutoTest workspace to continue."}, status_code=401)
             try:
                 authenticated_user = await asyncio.to_thread(supabase_user_id, supplied)
-                # A deployment can intentionally use one shared team namespace.
-                # Access is then limited by membership in Supabase Auth: disable
-                # public sign-ups and invite only the intended team members.
-                user_id = f"workspace:{AUTOTEST_WORKSPACE_ID}" if AUTOTEST_WORKSPACE_ID else authenticated_user
+                # Keep projects, runs, runners, and related records private to
+                # the Supabase account that made the request.
+                user_id = authenticated_user
             except Exception:
                 return JSONResponse({"detail": "Your sign-in has expired. Sign in again to continue."}, status_code=401)
         elif LOCAL_API_TOKEN and (scheme.lower() != "bearer" or not hmac.compare_digest(supplied, LOCAL_API_TOKEN)):
@@ -1559,7 +1557,6 @@ async def startup() -> None:
             ("SUPABASE_URL", SUPABASE_URL),
             ("SUPABASE_PUBLISHABLE_KEY", SUPABASE_PUBLISHABLE_KEY),
             ("DATABASE_URL", DATABASE_URL),
-            ("AUTOTEST_WORKSPACE_ID", AUTOTEST_WORKSPACE_ID),
             ("GEMINI_API_KEY", GEMINI_API_KEY),
             ("OPENROUTER_API_KEY", OPENROUTER_API_KEY),
         ) if not value]

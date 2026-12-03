@@ -129,6 +129,14 @@
 .workspace-auth-card>.text-button { justify-content:center; padding:6px; }
 .workspace-auth-message { padding:9px; border-radius:6px; background:#fff3f1; color:#aa4c45; font-size:10px; line-height:1.5; }
 .auth-user-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid #ededf0; color:#6e6e73; font-size:10px; }
+.account-settings-section { margin:14px 0; padding:12px 13px; border:1px solid #e8e8ed; border-radius:9px; }
+.account-settings-heading { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:10px; }
+.account-settings-heading h3 { margin:0; color:#303036; font-size:11px; }
+.account-settings-heading small { color:#85858b; font-size:9px; }
+.account-settings-content { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.account-settings-content>div { min-width:0; display:flex; flex-direction:column; gap:4px; }
+.account-settings-content span { color:#85858b; font-size:9px; }
+.account-settings-content b { overflow-wrap:anywhere; color:#303036; font-size:10px; font-weight:500; }
 .runner-connect-modal { width:min(100%,560px); max-height:calc(100vh - 32px); overflow-y:auto; }
 .runner-connect-modal>.primary-button { margin:10px 0; }
 .runner-downloads { display:flex; flex-direction:column; gap:8px; margin:12px 0; padding:12px; border:1px solid #e5e1f2; border-radius:8px; }
@@ -168,6 +176,9 @@
 :root[data-theme="dark"] .workspace-password-toggle { color:#a5a5ad; }
 :root[data-theme="dark"] .workspace-password-toggle:hover { background:#35353b; color:#f1f1f4; }
 :root[data-theme="dark"] .workspace-auth-message { background:#382627; color:#f0b5b1; }
+:root[data-theme="dark"] .account-settings-section { border-color:#39393f; }
+:root[data-theme="dark"] .account-settings-heading h3,:root[data-theme="dark"] .account-settings-content b { color:#dedee3; }
+:root[data-theme="dark"] .account-settings-heading small,:root[data-theme="dark"] .account-settings-content span { color:#a5a5ad; }
 :root[data-theme="dark"] .runner-pairing { background:#24212d; border-color:#463e5b; }
 :root[data-theme="dark"] .runner-downloads { background:#201e25; border-color:#423b50; }
 :root[data-theme="dark"] .runner-downloads a { background:#30283e; color:#d0c4fa; }

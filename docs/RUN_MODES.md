@@ -50,7 +50,7 @@ Open the local Vite URL printed in Terminal 2. Supabase settings can remain blan
 Hosted mode requires:
 
 1. A Supabase project, both database migrations applied in order, Supabase Auth configured, and invited teammates.
-2. A deployed FastAPI backend with `AUTOTEST_DEPLOYMENT=web`, exact HTTPS `AUTOTEST_FRONTEND_ORIGINS`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `AUTOTEST_WORKSPACE_ID`, Supabase PostgreSQL `DATABASE_URL`, server-only `GEMINI_API_KEY` for E2E/security, and `OPENROUTER_API_KEY` for unit-test generation and run explanations.
+2. A deployed FastAPI backend with `AUTOTEST_DEPLOYMENT=web`, exact HTTPS `AUTOTEST_FRONTEND_ORIGINS`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, Supabase PostgreSQL `DATABASE_URL`, server-only `GEMINI_API_KEY` for E2E/security, and `OPENROUTER_API_KEY` for unit-test generation and run explanations. Projects and test history are scoped to each authenticated Supabase user.
 3. A deployed Vite web build with `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. For a separate API domain also set `VITE_API_URL=https://api.example.com/api` and allow the web origin in backend CORS. With the supplied Docker Compose/Nginx setup, leave `VITE_API_URL` blank; Nginx proxies `/api` to FastAPI.
 4. A local runner on any device that has the project checkout. Pair it from the dashboard, register the folder(s), then leave `autotest-runner run` running while work should be accepted.
 
