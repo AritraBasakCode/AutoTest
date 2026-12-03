@@ -12,6 +12,9 @@ const SESSION_KEY = 'autotest-supabase-session'
 let pendingAuthFlow: 'invite' | 'recovery' | null = null
 
 export const supabaseAuthEnabled = Boolean(SUPABASE_URL && SUPABASE_KEY)
+// A hosted production site must fail closed if its Supabase public configuration is missing.
+// The installed desktop companion keeps its local workspace mode.
+export const supabaseAuthRequired = import.meta.env.PROD && typeof window !== 'undefined' && !window.autotest
 
 function readSession(): WebSession | null {
   try {
