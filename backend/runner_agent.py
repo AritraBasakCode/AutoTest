@@ -19,6 +19,19 @@ from pathlib import Path
 from typing import Any
 
 
+def safe_print(message: Any = "", *, end: str = "\n", file: Any = None, flush: bool = False) -> None:
+    """Write console messages without letting a Windows code page fail a run."""
+    stream = file or sys.stdout
+    rendered = f"{message}{end}"
+    try:
+        stream.write(rendered)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "utf-8"
+        stream.write(rendered.encode(encoding, errors="replace").decode(encoding, errors="replace"))
+    if flush:
+        stream.flush()
+
+
 def config_path() -> Path:
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
@@ -104,7 +117,7 @@ def add_project(path: str | None, name: str | None = None, frontend: str | None 
         "backend_url": backend_url,
     }
     result = api_request(config["server"], "/runner/projects", config["token"], payload)
-    print(f"Connected {result['name']} ({result['manager']}) to your workspace.")
+    safe_print(f"Connected {result['name']} ({result['manager']}) to your workspace.")
     return result
 
 
@@ -149,7 +162,7 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
         core.AI_CONFIGS["security"]["api_key"] = "server-proxy"
     selected_test_files = json.loads(job.get("test_files_json") or "[]")
     command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False, test_files=selected_test_files)
-    print(f"Running {label}", flush=True)
+    safe_print(f"Running {label}", flush=True)
     environment = {**os.environ}
     if job.get("frontend_url"):
         environment.update({"FRONTEND_URL": job["frontend_url"], "BASE_URL": job["frontend_url"]})
@@ -171,23 +184,23 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
         package = json.loads(package_file.read_text(encoding="utf-8"))
         missing = core.missing_project_dependencies(run_root, package)
         if missing:
-            setup = subprocess.run(core.package_install_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
-            print(setup.stdout or "", end="", flush=True)
-            print(setup.stderr or "", end="", flush=True)
+            setup = subprocess.run(core.package_install_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=environment)
+            safe_print(setup.stdout or "", end="", flush=True)
+            safe_print(setup.stderr or "", end="", flush=True)
             if setup.returncode:
                 raise RuntimeError(f"Dependency installation failed with exit code {setup.returncode}.")
     if job["kind"] == "e2e" and package_file.is_file():
         package = json.loads(package_file.read_text(encoding="utf-8"))
         dependencies = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
         if "@playwright/test" not in dependencies and "playwright" not in dependencies:
-            setup = subprocess.run(core.playwright_add_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
-            print(setup.stdout or "", end="", flush=True)
-            print(setup.stderr or "", end="", flush=True)
+            setup = subprocess.run(core.playwright_add_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=environment)
+            safe_print(setup.stdout or "", end="", flush=True)
+            safe_print(setup.stderr or "", end="", flush=True)
             if setup.returncode:
                 raise RuntimeError(f"Playwright setup failed with exit code {setup.returncode}.")
-        browser = subprocess.run(core.playwright_browser_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, timeout=600, env=environment)
-        print(browser.stdout or "", end="", flush=True)
-        print(browser.stderr or "", end="", flush=True)
+        browser = subprocess.run(core.playwright_browser_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=environment)
+        safe_print(browser.stdout or "", end="", flush=True)
+        safe_print(browser.stderr or "", end="", flush=True)
         if browser.returncode:
             raise RuntimeError(f"Playwright browser setup failed with exit code {browser.returncode}.")
     process = subprocess.Popen(command, cwd=str(run_root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -195,8 +208,8 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
     last_push = time.monotonic()
     assert process.stdout is not None
     for line in process.stdout:
-        print(line, end="", flush=True)
         output_parts.append(line)
+        safe_print(line, end="", flush=True)
         output = "".join(output_parts)[-1_500_000:]
         if time.monotonic() - last_push >= 0.75:
             api_request(config["server"], f"/runner/runs/{job['id']}/progress", config["token"], {"output": output})
@@ -383,7 +396,7 @@ def main() -> None:
         server = args.server.rstrip("/")
         result = api_request(server, "/runner/connect", payload={"pairing_code": args.code, "name": args.name})
         save_config({"server": server, "runner_id": result["runner_id"], "token": result["runner_token"]})
-        print(f"Connected runner '{result['name']}'. Settings are stored at {config_path()}")
+        safe_print(f"Connected runner '{result['name']}'. Settings are stored at {config_path()}")
     elif args.action == "add":
         if args.path and (args.frontend or args.backend):
             raise SystemExit("Use positional PATH or --frontend/--backend, not both.")
@@ -406,7 +419,7 @@ def main() -> None:
         from backend.app import main as core
 
         config = load_config()
-        print(f"AutoTest runner connected to {config['server']}", flush=True)
+        safe_print(f"AutoTest runner connected to {config['server']}", flush=True)
         while True:
             try:
                 api_request(config["server"], "/runner/heartbeat", config["token"], {
@@ -426,7 +439,7 @@ def main() -> None:
                         message = str(exc)
                         if job.get("job_type") != "task":
                             api_request(config["server"], f"/runner/runs/{job['id']}/complete", config["token"], {"status": "failed", "output": message, "error": message})
-                        print(f"{'Task' if job.get('job_type') == 'task' else 'Job'} failed: {message}", file=sys.stderr, flush=True)
+                        safe_print(f"{'Task' if job.get('job_type') == 'task' else 'Job'} failed: {message}", file=sys.stderr, flush=True)
                 elif args.once:
                     return
                 else:
@@ -434,7 +447,7 @@ def main() -> None:
             except Exception as exc:
                 if args.once:
                     raise SystemExit(str(exc)) from exc
-                print(f"Runner connection issue: {exc}", file=sys.stderr, flush=True)
+                safe_print(f"Runner connection issue: {exc}", file=sys.stderr, flush=True)
                 time.sleep(8)
 
 
