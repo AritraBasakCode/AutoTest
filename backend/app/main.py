@@ -295,6 +295,7 @@ def initialize_db() -> None:
             db.execute("CREATE INDEX IF NOT EXISTS runner_pairing_expiry ON runner_pairing_codes(expires_at)")
             db.execute("CREATE TABLE IF NOT EXISTS strix_proxy_tokens (token_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, runner_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS project_template_tests (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, owner_id TEXT NOT NULL, codebase TEXT NOT NULL, template_id TEXT NOT NULL, source_file TEXT NOT NULL, test_file TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id,codebase,template_id))")
             db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
             seed_unit_test_templates(db)
         return
@@ -336,6 +337,12 @@ def initialize_db() -> None:
             runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL,
             payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT,
             created_at TEXT NOT NULL, finished_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS project_template_tests (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL, codebase TEXT NOT NULL, template_id TEXT NOT NULL,
+            source_file TEXT NOT NULL, test_file TEXT NOT NULL, created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, codebase, template_id)
         );
         CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at);
         CREATE INDEX IF NOT EXISTS runner_pairing_expiry ON runner_pairing_codes(expires_at);
@@ -986,6 +993,8 @@ class SaveGeneratedTestRequest(BaseModel):
     file_path: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=60000)
     codebase: Literal["frontend", "backend", "single"] = "single"
+    template_id: str | None = Field(default=None, max_length=80)
+    source_file: str | None = Field(default=None, max_length=500)
 
 
 class GeminiKeyRequest(BaseModel):
@@ -1940,13 +1949,13 @@ async def project_analysis(project_id: str) -> dict[str, object]:
                 raise
             if not project["analysis_json"]:
                 raise HTTPException(424, "This runner needs an update before it can analyze this project.") from exc
-            return json.loads(project["analysis_json"])
+            return add_template_analysis(project_id, json.loads(project["analysis_json"]))
         analysis = fresh.get("analysis")
         if not isinstance(analysis, dict):
             raise HTTPException(502, "The local runner returned an invalid project analysis.")
         with connect_db() as db:
             db.execute("UPDATE projects SET analysis_json=? WHERE id=? AND owner_id=?", (json.dumps(analysis), project_id, CURRENT_USER.get()))
-        return analysis
+        return add_template_analysis(project_id, analysis)
     codebases = project_codebase_roots(project)
     analyses = {name: analyze_project(root) for name, root in codebases.items()}
     primary = analyze_project(Path(project["root"]))
@@ -1960,7 +1969,61 @@ async def project_analysis(project_id: str) -> dict[str, object]:
             primary["e2e_test_files"] = [f"{name}/{path}" for name, item in analyses.items() for path in item["e2e_test_files"]]
             primary["missing_unit_script"] = any(bool(item["missing_unit_script"]) for item in analyses.values())
             primary["missing_e2e_script"] = bool(analyses.get("frontend", {}).get("missing_e2e_script", True))
-    return primary
+    return add_template_analysis(project_id, primary)
+
+
+def template_source_score(template_id: str, source_file: str) -> int:
+    path = source_file.lower().replace("\\", "/")
+    name = Path(path).stem.lower()
+    tokens = set(re.split(r"[^a-z0-9]+", path))
+    groups = {
+        "login-credentials": {"auth", "login", "signin", "sign-in", "credential", "password", "session", "user"},
+        "otp-lifecycle": {"otp", "one-time", "onetime", "verification", "verify", "mfa", "totp", "challenge"},
+        "api-access-validation": {"api", "route", "routes", "controller", "endpoint", "handler", "middleware", "request", "auth"},
+        "service-edge-cases": {"service", "services", "policy", "validator", "validation", "util", "utils", "helper"},
+    }
+    keywords = groups.get(template_id, set())
+    if not keywords:
+        return 0
+    score = sum(4 for token in tokens if token in keywords)
+    score += sum(3 for keyword in keywords if keyword in name and keyword not in tokens)
+    if "/test" in path or "/spec" in path or is_unit_test_config_file(Path(source_file)):
+        return 0
+    return score
+
+
+def add_template_analysis(project_id: str, analysis: dict[str, object]) -> dict[str, object]:
+    """Attach likely reusable-template source files and saved-template state to a scan."""
+    codebases = analysis.get("codebases") if isinstance(analysis.get("codebases"), dict) else {"single": analysis}
+    with connect_db() as db:
+        templates = db.execute("SELECT id,title FROM test_templates WHERE enabled=TRUE ORDER BY sort_order,id").fetchall()
+        saved = db.execute("SELECT template_id,codebase,source_file,test_file,created_at FROM project_template_tests WHERE project_id=? AND owner_id=?", (project_id, CURRENT_USER.get())).fetchall()
+    existing_tests = {str(path).replace("\\", "/") for item in codebases.values() if isinstance(item, dict) for path in item.get("unit_test_files", [])}
+    applied = []
+    applied_keys = set()
+    for row in saved:
+        codebase = str(row["codebase"])
+        test_path = str(row["test_file"]).replace("\\", "/")
+        visible_path = f"{codebase}/{test_path}" if codebase in {"frontend", "backend"} and len(codebases) > 1 else test_path
+        if visible_path in existing_tests or test_path in existing_tests:
+            applied.append({"template_id": row["template_id"], "codebase": codebase, "source_file": row["source_file"], "test_file": test_path, "created_at": row["created_at"]})
+            applied_keys.add((str(row["template_id"]), codebase))
+
+    candidates = []
+    for codebase, item in codebases.items():
+        if not isinstance(item, dict) or not item.get("unit_runner") or not item.get("unit_script"):
+            continue
+        sources = item.get("source_files") if isinstance(item.get("source_files"), list) else []
+        for template in templates:
+            template_id = str(template["id"])
+            if (template_id, codebase) in applied_keys:
+                continue
+            ranked = sorted(((template_source_score(template_id, str(path)), str(path)) for path in sources), reverse=True)
+            if ranked and ranked[0][0] > 0:
+                candidates.append({"template_id": template_id, "title": str(template["title"]), "codebase": codebase, "source_file": ranked[0][1]})
+    analysis["template_candidates"] = candidates
+    analysis["applied_test_templates"] = applied
+    return analysis
 
 
 async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type: str, payload: dict[str, object], timeout: int = 300) -> dict[str, object]:
@@ -2092,7 +2155,7 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         validation = await validate_on_runner(content)
     else:
         content, validation = await validate_unit_draft_with_repair(content, framework, validate_on_runner)
-    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "validation": validation}
+    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "source_file": relative, "validation": validation}
 
 
 async def generate_e2e_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateE2ETestsRequest) -> dict[str, str]:
@@ -2269,7 +2332,7 @@ Important: do not claim the generated test has been executed. The user will revi
         validation = await validate_local(content)
     else:
         content, validation = await validate_unit_draft_with_repair(content, framework, validate_local)
-    return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "validation": validation}
+    return {"file_path": relative_test_path, "content": content, "model": AI_CONFIGS["unit"]["model"], "codebase": payload.codebase, "template_id": template["id"] if template else None, "source_file": relative, "validation": validation}
 
 
 @app.post("/api/projects/{project_id}/generate-e2e-tests")
@@ -2350,6 +2413,7 @@ async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest
         raise HTTPException(422, "The generated test path cannot contain relative path traversal.")
     is_e2e = bool(e2e_test_path)
     codebase = "frontend" if is_e2e else payload.codebase
+    template = selected_unit_test_template(payload.template_id) if payload.template_id and not is_e2e else None
     if unit_test_path and not is_e2e and Path(payload.file_path).suffix.lower() != ".swift":
         root = selected_codebase_root(project, codebase)
         framework = detected_unit_test_framework(root)
@@ -2365,12 +2429,18 @@ async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest
                 await asyncio.to_thread(validate_generated_test_source, root, payload.file_path, payload.content, framework)
     if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
         await queue_runner_task(project, "write-generated-test", {"file_path": payload.file_path, "content": payload.content, "codebase": codebase}, timeout=180)
+        if template:
+            with connect_db() as db:
+                db.execute("INSERT INTO project_template_tests(project_id,owner_id,codebase,template_id,source_file,test_file,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,codebase,template_id) DO UPDATE SET source_file=excluded.source_file,test_file=excluded.test_file,created_at=excluded.created_at", (project_id, CURRENT_USER.get(), codebase, template["id"], (payload.source_file or "").strip(), payload.file_path, now()))
         return {"file_path": payload.file_path, "status": "saved"}
     target = project_file(selected_codebase_root(project, codebase), payload.file_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise HTTPException(409, "That test file already exists. Generate again or choose a different name.")
     target.write_text(payload.content, encoding="utf-8")
+    if template:
+        with connect_db() as db:
+            db.execute("INSERT INTO project_template_tests(project_id,owner_id,codebase,template_id,source_file,test_file,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,codebase,template_id) DO UPDATE SET source_file=excluded.source_file,test_file=excluded.test_file,created_at=excluded.created_at", (project_id, CURRENT_USER.get(), codebase, template["id"], (payload.source_file or "").strip(), payload.file_path, now()))
     return {"file_path": payload.file_path, "status": "saved"}
 
 

@@ -77,9 +77,11 @@ export type CodebaseAnalysis = {
   scripts: Record<string, string>
 }
 
-export type ProjectAnalysis = CodebaseAnalysis & { codebases?: Partial<Record<'frontend' | 'backend' | 'single', CodebaseAnalysis>> }
+export type TemplateCandidate = { template_id: string; title: string; codebase: 'frontend' | 'backend' | 'single'; source_file: string }
+export type AppliedTestTemplate = { template_id: string; codebase: 'frontend' | 'backend' | 'single'; source_file: string; test_file: string; created_at: string }
+export type ProjectAnalysis = CodebaseAnalysis & { codebases?: Partial<Record<'frontend' | 'backend' | 'single', CodebaseAnalysis>>; template_candidates?: TemplateCandidate[]; applied_test_templates?: AppliedTestTemplate[] }
 
-export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single'; template_id?: string | null; validation?: { status: 'passed' | 'not_run'; validator: string; message: string } }
+export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single'; template_id?: string | null; source_file?: string; validation?: { status: 'passed' | 'not_run'; validator: string; message: string } }
 export type TestTemplate = { id: string; title: string; description: string; sort_order: number }
 
 const configuredApiRoot = import.meta.env.VITE_API_URL?.trim()
@@ -123,7 +125,7 @@ export const api = {
   setupTestScripts: (id: string) => request<{ analysis: ProjectAnalysis; codebases?: Record<string, ProjectAnalysis>; added_scripts: Record<string, string> | Record<string, Record<string, string>>; helper_created: boolean; unit_tests_found: number; e2e_tests_found: number; e2e_setup_required: boolean }>(`/projects/${id}/setup-tests`, { method: 'POST' }),
   generateUnitTests: (id: string, sourceFile: string, codebase: 'frontend' | 'backend' | 'single', templateId?: string) => request<GeneratedTest>(`/projects/${id}/generate-unit-tests`, { method: 'POST', body: JSON.stringify({ source_file: sourceFile, codebase, template_id: templateId || null }) }),
   generateE2ETests: (id: string, baseUrl: string, userFlow: string) => request<GeneratedTest>(`/projects/${id}/generate-e2e-tests`, { method: 'POST', body: JSON.stringify({ base_url: baseUrl, user_flow: userFlow }) }),
-  saveGeneratedTest: (id: string, filePath: string, content: string, codebase: 'frontend' | 'backend' | 'single') => request<{ file_path: string; status: string }>(`/projects/${id}/generated-tests`, { method: 'POST', body: JSON.stringify({ file_path: filePath, content, codebase }) }),
+  saveGeneratedTest: (id: string, filePath: string, content: string, codebase: 'frontend' | 'backend' | 'single', templateId?: string | null, sourceFile?: string) => request<{ file_path: string; status: string }>(`/projects/${id}/generated-tests`, { method: 'POST', body: JSON.stringify({ file_path: filePath, content, codebase, template_id: templateId ?? null, source_file: sourceFile ?? null }) }),
   addProject: (path: string, frontendPath: string, backendPath: string) => request<Project>('/projects', { method: 'POST', body: JSON.stringify({ path, frontend_path: frontendPath, backend_path: backendPath }) }),
   addGitHubProject: (url: string, frontendUrl: string, backendUrl: string) => request<Project>('/projects/github', { method: 'POST', body: JSON.stringify({ url, frontend_url: frontendUrl || null, backend_url: backendUrl || null }) }),
   removeProject: (id: string) => request<{ status: string }>(`/projects/${id}`, { method: 'DELETE' }),

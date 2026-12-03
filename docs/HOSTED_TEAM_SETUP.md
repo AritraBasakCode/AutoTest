@@ -10,7 +10,7 @@
 ## Supabase and backend secrets
 
 1. Create a Supabase project. In **Project Settings → API**, copy the project URL and publishable key for the browser. Copy the project URL and a publishable key for backend JWT validation too.
-2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, `202612010001_runner_project_picker.sql`, then `202612030001_unit_test_templates.sql`. The final migration adds the shared built-in reusable unit-test template catalog.
+2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, `202612010001_runner_project_picker.sql`, `202612030001_unit_test_templates.sql`, then `202612030002_project_template_tests.sql`. The final two migrations add the built-in unit-test templates and per-project generated-template history.
 3. In Supabase Auth, configure allowed site URLs and redirect URLs for the hosted app. Turn off public sign-ups if only invited teammates should join; invite them from the Supabase dashboard.
 4. Deploy `backend.app.main:app` with `uvicorn` on a Python host. Set these secrets/environment values in that host's secret manager:
    - `AUTOTEST_DEPLOYMENT=web`
