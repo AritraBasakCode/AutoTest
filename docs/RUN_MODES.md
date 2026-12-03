@@ -14,7 +14,7 @@ pip install -r backend\requirements.txt pyinstaller
 npm run desktop:dev
 ```
 
-The desktop shell starts Vite and the local FastAPI API. It uses SQLite under Electron's user-data directory. Supabase, a deployed backend, and a Gemini key are not required to inspect the app, analyze projects, or run existing local unit/E2E tests. Unit-test generation and failed-run explanations use `OPENROUTER_API_KEY` with the Nemotron model; E2E generation and Gemini-backed security use `GEMINI_API_KEY`. Set both in the local `.env` file, then restart the desktop app. Do not share that file.
+The desktop shell starts Vite and the local FastAPI API. It uses SQLite under Electron's user-data directory. Supabase and a deployed backend are not required to inspect the app, run the local codebase scan, or run existing local unit/E2E tests. Gemini (`GEMINI_API_KEY`) handles AI template analysis, unit-test generation, E2E generation, and security. Nemotron (`OPENROUTER_API_KEY`) is reserved for run explanations and small assistant tasks. Set both in the local `.env` file, then restart the desktop app. Do not share that file.
 
 To build a Windows installer instead:
 
@@ -43,7 +43,7 @@ $env:VITE_API_URL = 'http://127.0.0.1:8000/api'
 npm run dev
 ```
 
-Open the local Vite URL printed in Terminal 2. Supabase settings can remain blank. For E2E generation/security set `GEMINI_API_KEY`; for unit-test generation and run explanations set `OPENROUTER_API_KEY`, `OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, and `OPENROUTER_API_BASE_URL=https://openrouter.ai/api/v1` in the backend environment (or root `.env`) before starting Terminal 1.
+Open the local Vite URL printed in Terminal 2. Supabase settings can remain blank. Set `GEMINI_API_KEY` for AI template analysis, unit/E2E generation, and security; set `OPENROUTER_API_KEY`, `OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, and `OPENROUTER_API_BASE_URL=https://openrouter.ai/api/v1` for Nemotron explanations and small assistant tasks. Configure these in the backend environment (or root `.env`) before starting Terminal 1.
 
 ## Hosted team mode
 

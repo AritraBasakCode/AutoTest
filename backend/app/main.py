@@ -53,28 +53,23 @@ OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-5
 OPENROUTER_API_BASE_URL = os.environ.get("OPENROUTER_API_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 _SAVED_AI_SETTINGS = dotenv_values(ENV_FILE)
 def saved_ai_setting(name: str, fallback: str) -> str:
-    value = _SAVED_AI_SETTINGS.get(name)
+    value = os.environ.get(name, _SAVED_AI_SETTINGS.get(name))
     return str(value) if value is not None else fallback
 
-def normalize_openrouter_model(model: str) -> str:
-    model = model.strip()
-    return model[len("openrouter/"):] if model.lower().startswith("openrouter/") else model
-
-
-SAVED_UNIT_TEST_MODEL = normalize_openrouter_model(saved_ai_setting("UNIT_TEST_AI_MODEL", OPENROUTER_MODEL))
-if "gemini" in SAVED_UNIT_TEST_MODEL.lower() or "/" not in SAVED_UNIT_TEST_MODEL:
-    # Replace a model saved by the earlier Gemini-only unit-test setup.
-    SAVED_UNIT_TEST_MODEL = OPENROUTER_MODEL
+SAVED_UNIT_TEST_MODEL = saved_ai_setting("UNIT_TEST_AI_MODEL", GEMINI_MODEL)
+if "/" in SAVED_UNIT_TEST_MODEL:
+    # Replace an OpenRouter model saved by the earlier Nemotron unit-test setup.
+    SAVED_UNIT_TEST_MODEL = GEMINI_MODEL
 
 
 AI_CONFIGS: dict[str, dict[str, str]] = {
     # All AI workflows use the owner-managed server key. Per-user and per-kind
     # API keys are deliberately never loaded from settings or returned by APIs.
     "unit": {
-        "provider": "openai-compatible",
-        "api_key": OPENROUTER_API_KEY,
+        "provider": "gemini",
+        "api_key": GEMINI_API_KEY,
         "model": SAVED_UNIT_TEST_MODEL,
-        "base_url": OPENROUTER_API_BASE_URL,
+        "base_url": "",
     },
     "e2e": {"provider": "gemini", "api_key": GEMINI_API_KEY, "model": saved_ai_setting("E2E_TEST_AI_MODEL", GEMINI_MODEL), "base_url": ""},
     "security": {"provider": "gemini", "api_key": GEMINI_API_KEY, "model": saved_ai_setting("SECURITY_TEST_AI_MODEL", GEMINI_MODEL), "base_url": ""},
@@ -619,11 +614,11 @@ Failed draft:
     repaired_result = parse_model_json(await asyncio.to_thread(unit_json, repair_prompt, 1800))
     repaired_content = str(repaired_result.get("content", "")).strip()
     if not repaired_content or not re.search(r"\b(?:it|test)(?:\.each)?\s*\(", repaired_content) or not re.search(r"\b(?:expect|assert)\s*\(", repaired_content):
-        raise HTTPException(502, "Nemotron could not repair the test syntax. No project file was saved; retry generation with a smaller source file.")
+        raise HTTPException(502, "Gemini could not repair the test syntax. No project file was saved; retry generation with a smaller source file.")
     try:
         validation = await validate(repaired_content)
     except HTTPException as final_error:
-        raise HTTPException(422, f"Nemotron tried once to repair the draft, but it still does not pass the project's {framework} transform check. {summarize_transform_failure(framework, str(final_error.detail))}") from final_error
+        raise HTTPException(422, f"Gemini tried once to repair the draft, but it still does not pass the project's {framework} transform check. {summarize_transform_failure(framework, str(final_error.detail))}") from final_error
     return repaired_content, validation
 
 
@@ -1176,7 +1171,7 @@ def call_ai_provider(kind: str, prompt: str, max_tokens: int) -> str:
         raise HTTPException(502, f"The {kind.upper()} AI provider returned an unreadable response.") from exc
 
 
-def openrouter_chat(prompt: str, max_tokens: int) -> str:
+def gemini_chat(prompt: str, max_tokens: int) -> str:
     return call_ai_provider("e2e", prompt, max_tokens)
 
 
@@ -1690,20 +1685,15 @@ def get_ai_provider_settings(kind: str) -> dict[str, object]:
 def save_ai_provider_settings(kind: str, payload: AIProviderSettingsRequest) -> dict[str, object]:
     if kind not in AI_CONFIGS:
         raise HTTPException(404, "Unknown AI feature.")
-    model = normalize_openrouter_model(payload.model) if kind == "unit" else payload.model.strip()
+    model = payload.model.strip()
     if not model:
         raise HTTPException(422, "Enter a model name for this AI provider.")
-    expected_provider = "openai-compatible" if kind == "unit" else "gemini"
+    expected_provider = "gemini"
     if payload.provider != expected_provider:
-        provider_label = "OpenRouter Nemotron" if kind == "unit" else "Gemini"
-        raise HTTPException(422, f"This workspace uses its centrally managed {provider_label} provider for {kind.upper()}.")
+        raise HTTPException(422, f"This workspace uses its centrally managed Gemini provider for {kind.upper()}.")
     if payload.api_key.strip() or payload.clear_api_key:
         raise HTTPException(422, "AI provider keys are managed by the workspace administrator and cannot be changed here.")
-    current = AI_CONFIGS[kind]
-    if kind == "unit":
-        values = {"provider": expected_provider, "model": model, "api_key": OPENROUTER_API_KEY, "base_url": OPENROUTER_API_BASE_URL}
-    else:
-        values = {"provider": expected_provider, "model": model, "api_key": GEMINI_API_KEY, "base_url": ""}
+    values = {"provider": expected_provider, "model": model, "api_key": GEMINI_API_KEY, "base_url": ""}
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_key(str(ENV_FILE), f"{AI_SETTING_PREFIX[kind]}_MODEL", model)
@@ -2026,6 +2016,71 @@ def add_template_analysis(project_id: str, analysis: dict[str, object]) -> dict[
     return analysis
 
 
+def parse_json_object(text: str) -> dict[str, object]:
+    cleaned = re.sub(r"```(?:json)?\s*|```", "", text.strip(), flags=re.IGNORECASE).strip()
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", cleaned):
+        try:
+            value, _ = decoder.raw_decode(cleaned[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise HTTPException(502, "Gemini returned an unreadable codebase analysis. Retry the analysis.")
+
+
+@app.post("/api/projects/{project_id}/analyze-test-templates")
+async def analyze_test_templates(project_id: str) -> dict[str, object]:
+    if not AI_CONFIGS["unit"]["api_key"]:
+        raise HTTPException(503, "Gemini is not configured for codebase analysis. Ask the workspace owner to set GEMINI_API_KEY on the backend.")
+    analysis = await project_analysis(project_id)
+    codebases = analysis.get("codebases") if isinstance(analysis.get("codebases"), dict) else {"single": analysis}
+    with connect_db() as db:
+        templates = db.execute("SELECT id,title,description FROM test_templates WHERE enabled=TRUE ORDER BY sort_order,id").fetchall()
+    applied = {(str(item.get("template_id")), str(item.get("codebase"))) for item in analysis.get("applied_test_templates", []) if isinstance(item, dict)}
+    available: dict[str, set[str]] = {}
+    codebase_index = []
+    for name, item in codebases.items():
+        if not isinstance(item, dict) or not item.get("unit_runner") or not item.get("unit_script"):
+            continue
+        raw_files = item.get("source_files") if isinstance(item.get("source_files"), list) else []
+        files = [str(path) for path in raw_files[:160] if isinstance(path, str)]
+        available[str(name)] = set(files)
+        codebase_index.append({"codebase": str(name), "framework": item.get("framework"), "unit_runner": item.get("unit_runner"), "source_files": files})
+    if not codebase_index:
+        analysis["template_candidates"] = []
+        analysis["template_analysis_provider"] = "Gemini"
+        return analysis
+    prompt = f'''Analyze this compact source-file index and select only files whose names and folders strongly indicate that they implement the behavior described by a reusable unit-test template. This is analysis only: do not generate test code and do not infer features from vague names. Never invent file paths. Choose at most one source file per template per codebase; omit templates with no clear match. Output exactly one JSON object: {{"matches":[{{"template_id":"...","codebase":"...","source_file":"exact path"}}]}}. Exclude every template/codebase pair in the already-applied list.
+
+Templates:
+{json.dumps([dict(row) for row in templates], ensure_ascii=False)}
+Already applied:
+{json.dumps([{"template_id": key[0], "codebase": key[1]} for key in sorted(applied)])}
+Codebase index:
+{json.dumps(codebase_index, ensure_ascii=False, separators=(",", ":"))}'''
+    response = await asyncio.to_thread(call_ai_provider, "unit", prompt, 1200)
+    result = parse_json_object(response)
+    known_templates = {str(row["id"]): str(row["title"]) for row in templates}
+    matches = result.get("matches") if isinstance(result.get("matches"), list) else []
+    candidates = []
+    seen: set[tuple[str, str]] = set()
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+        template_id = str(match.get("template_id", ""))
+        codebase = str(match.get("codebase", ""))
+        source_file = str(match.get("source_file", ""))
+        key = (template_id, codebase)
+        if template_id not in known_templates or source_file not in available.get(codebase, set()) or key in applied or key in seen:
+            continue
+        seen.add(key)
+        candidates.append({"template_id": template_id, "title": known_templates[template_id], "codebase": codebase, "source_file": source_file})
+    analysis["template_candidates"] = candidates
+    analysis["template_analysis_provider"] = "Gemini"
+    return analysis
+
+
 async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type: str, payload: dict[str, object], timeout: int = 300) -> dict[str, object]:
     if not project["runner_id"]:
         raise HTTPException(409, "Connect a local runner to this project before requesting file operations.")
@@ -2127,7 +2182,7 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
     has_case = (re.search(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(", content) is not None or "@Test" in content) if swift_source else re.search(r"\b(?:it|test)(?:\.each)?\s*\(", content) is not None
     has_assertion = re.search(r"\b(?:XCTAssert\w*|expect|assert)\s*\(|#expect\s*\(", content) is not None
     if not content or not has_case or not has_assertion or re.search(r"\b(?:it|test|describe)\.(?:skip|only|todo)\b", content):
-        raise HTTPException(502, "Nemotron's draft did not contain a complete runnable test with an assertion. No project files were changed; retry generation.")
+        raise HTTPException(502, "Gemini's draft did not contain a complete runnable test with an assertion. No project files were changed; retry generation.")
     stem = Path(relative).stem
     if swift_source:
         filename = f"{stem}Tests.swift"
@@ -2300,7 +2355,7 @@ Important: do not claim the generated test has been executed. The user will revi
     if template:
         content = f"// AutoTest reusable template: {template['title']} ({template['id']})\n{content}"
     if not content:
-        raise HTTPException(502, "Nemotron could not produce a complete test draft. No project files were changed; try a smaller source file or retry.")
+        raise HTTPException(502, "Gemini could not produce a complete test draft. No project files were changed; try a smaller source file or retry.")
     if swift_source:
         filename_base = re.sub(r"[^A-Za-z0-9_.-]", "_", source.stem).strip("._-") or "Generated"
         filename = f"{filename_base}Tests.swift"
@@ -2310,13 +2365,13 @@ Important: do not claim the generated test has been executed. The user will revi
         filename = f"{filename_base}.test{test_extension}"
         has_test_case = re.search(r"\b(?:it|test)(?:\.each)?\s*\(", content) is not None
     if not has_test_case:
-        raise HTTPException(502, "Nemotron's draft did not contain a recognizable test case. No project files were changed; retry generation.")
+        raise HTTPException(502, "Gemini's draft did not contain a recognizable test case. No project files were changed; retry generation.")
     if not swift_source and re.search(r"\b(?:expect|assert)\s*\(", content) is None:
-        raise HTTPException(502, "Nemotron's draft did not include a recognizable assertion. No project files were changed; retry generation.")
+        raise HTTPException(502, "Gemini's draft did not include a recognizable assertion. No project files were changed; retry generation.")
     if swift_source and re.search(r"\bXCTAssert\w*\s*\(|#expect\s*\(", content) is None:
-        raise HTTPException(502, "Nemotron's Swift draft did not include a recognizable assertion. No project files were changed; retry generation.")
+        raise HTTPException(502, "Gemini's Swift draft did not include a recognizable assertion. No project files were changed; retry generation.")
     if re.search(r"\b(?:it|test|describe)\.(?:skip|only|todo)\b", content):
-        raise HTTPException(502, "Nemotron's draft contains a skipped or unfinished test. No project files were changed; retry generation.")
+        raise HTTPException(502, "Gemini's draft contains a skipped or unfinished test. No project files were changed; retry generation.")
     suffix = "Tests.swift" if swift_source else f".test{test_extension}"
     filename_stem = filename.removesuffix(suffix)
     destination_dir = root / output_dir
@@ -2393,7 +2448,7 @@ Requested user journey:
 {payload.user_flow.strip()}
 Relevant application code, if detected:
 {"".join(context) if context else "No likely page or route files were detected. Use the requested journey and accessible locators; do not guess unsupported app behavior."}'''
-    text = await asyncio.to_thread(openrouter_chat, prompt, 8000)
+    text = await asyncio.to_thread(gemini_chat, prompt, 8000)
     result = parse_model_json(text)
     filename = str(result.get("file_name", ""))
     content = str(result.get("content", "")).strip()

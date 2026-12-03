@@ -122,6 +122,7 @@ export const api = {
   revokeRunner: (id: string) => request<{ status: string }>(`/runners/${id}`, { method: 'DELETE' }),
   projects: () => request<Project[]>('/projects'),
   analyzeProject: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analysis`),
+  analyzeTestTemplates: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analyze-test-templates`, { method: 'POST' }),
   setupTestScripts: (id: string) => request<{ analysis: ProjectAnalysis; codebases?: Record<string, ProjectAnalysis>; added_scripts: Record<string, string> | Record<string, Record<string, string>>; helper_created: boolean; unit_tests_found: number; e2e_tests_found: number; e2e_setup_required: boolean }>(`/projects/${id}/setup-tests`, { method: 'POST' }),
   generateUnitTests: (id: string, sourceFile: string, codebase: 'frontend' | 'backend' | 'single', templateId?: string) => request<GeneratedTest>(`/projects/${id}/generate-unit-tests`, { method: 'POST', body: JSON.stringify({ source_file: sourceFile, codebase, template_id: templateId || null }) }),
   generateE2ETests: (id: string, baseUrl: string, userFlow: string) => request<GeneratedTest>(`/projects/${id}/generate-e2e-tests`, { method: 'POST', body: JSON.stringify({ base_url: baseUrl, user_flow: userFlow }) }),

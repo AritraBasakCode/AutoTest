@@ -19,9 +19,10 @@
    - `SUPABASE_PUBLISHABLE_KEY=<publishable-key>`
    - `DATABASE_URL=<Supabase PostgreSQL connection string>`
    - `GEMINI_API_KEY=<team Gemini key>`
-   - `OPENROUTER_API_KEY=<team OpenRouter key>` (used for unit-test generation and run explanations)
+   - `OPENROUTER_API_KEY=<team OpenRouter key>` (used for Nemotron run explanations and small assistant tasks)
    - optional `GEMINI_MODEL=gemini-3.8-flash`
    - optional `OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`
+   - optional `UNIT_TEST_AI_MODEL=gemini-3.8-flash` (Gemini model for codebase template analysis and unit-test generation)
    - optional `OPENROUTER_API_BASE_URL=https://openrouter.ai/api/v1`
 5. Set the static frontend build variables before building:
    - `VITE_SUPABASE_URL=https://<project-ref>.supabase.co`
@@ -39,7 +40,7 @@ docker compose -f docker-compose.hosted.yml up --build -d
 
 The web container serves the built app and reverse-proxies `/api` to FastAPI on the private Compose network. Point your HTTPS domain/reverse proxy at the web container's exposed port. Set `AUTOTEST_FRONTEND_ORIGINS` to the exact public origin, such as `https://autotest.example.com`. Do not commit a production `.env` file.
 
-Unit-test generation and failed-run explanations use the backend OpenRouter key and configured Nemotron model. E2E generation and security use the backend Gemini key. Never put `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DATABASE_URL`, a Supabase secret key, or a service-role key in any `VITE_` variable. Never distribute these secrets inside a runner package.
+Gemini handles codebase template analysis, unit-test generation, E2E generation, and security. Nemotron via OpenRouter handles failed-run explanations and small assistant tasks. Never put `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DATABASE_URL`, a Supabase secret key, or a service-role key in any `VITE_` variable. Never distribute these secrets inside a runner package.
 
 ## Simplified teammate setup
 
