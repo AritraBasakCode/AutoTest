@@ -268,6 +268,9 @@ def connect_db():
 def initialize_db() -> None:
     if DATABASE_URL:
         with connect_db() as db:
+            # Serialize idempotent startup DDL across overlapping Render
+            # instances/workers; otherwise catalog and table locks can deadlock.
+            db.execute("SELECT pg_advisory_xact_lock(1096111183, 1)")
             db.execute("""CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL,
                 manager TEXT NOT NULL, scripts_json TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -292,7 +295,6 @@ def initialize_db() -> None:
             db.execute("CREATE INDEX IF NOT EXISTS runner_pairing_expiry ON runner_pairing_codes(expires_at)")
             db.execute("CREATE TABLE IF NOT EXISTS strix_proxy_tokens (token_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, runner_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
-            db.execute("ALTER TABLE runner_tasks ALTER COLUMN project_id DROP NOT NULL")
             db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
             seed_unit_test_templates(db)
         return
