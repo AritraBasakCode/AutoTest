@@ -791,6 +791,7 @@ def validate_generated_test_source(root: Path, relative_path: str, content: str,
                 pass
     if result.returncode:
         raw_detail = (result.stderr or result.stdout).strip()
+        raw_detail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw_detail)
         detail = raw_detail[-4500:]
         missing_transformer = any(message in raw_detail for message in ("Cannot find module 'jest-config'", 'Cannot find module "jest-config"', "Cannot find module '@jest/transform'", 'Cannot find module "@jest/transform"', "Cannot find module 'esbuild'", 'Cannot find module "esbuild"'))
         if missing_transformer:
@@ -851,6 +852,8 @@ def summarize_transform_failure(framework: str, detail: str) -> str:
     if re.search(r"Unexpected token|Missing semicolon|Unterminated|Expected .+ but found", detail, re.IGNORECASE):
         issue = next((line.strip() for line in detail.splitlines() if re.search(r"Unexpected token|Missing semicolon|Unterminated|Expected .+ but found", line, re.IGNORECASE)), "Invalid test syntax")
         return f"The draft has a {framework} syntax error: {issue[:240]}. Regenerate it or fix the draft, then try again."
+    if re.search(r"TS(?:6133|6138|6192|6196|6198)\b|declared but its value is never read|all imports in import declaration are unused", detail, re.IGNORECASE):
+        return f"The draft contains an unused variable or import, and this project's TypeScript rules treat that as an error. AutoTest will try one repair; if it still fails, remove the unused declaration."
     if re.search(r"TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail):
         return f"The draft contains JavaScript, TypeScript, or JSX syntax that the project's {framework} parser could not read. AutoTest will try one repair; if that fails, regenerate the draft."
     if re.search(r"Cannot use import statement outside a module|Cannot use (?:import|export) statement", detail, re.IGNORECASE):
@@ -881,7 +884,7 @@ def is_repairable_transform_error(error: HTTPException) -> bool:
     detail = str(error.detail)
     if re.search(r"Cannot find (?:module|package)|preset .* not found|failed to load.*config|configuration error|Jest did not resolve a project configuration", detail, re.IGNORECASE):
         return False
-    return bool(re.search(r"syntax error|SyntaxError:|Unexpected token|Missing semicolon|Unterminated|Cannot use import statement outside a module|Cannot use (?:import|export) statement|module factory of .*jest\.mock|jest\.mock factory references|Invalid variable access|TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail, re.IGNORECASE))
+    return bool(re.search(r"syntax error|SyntaxError:|Unexpected token|Missing semicolon|Unterminated|Cannot use import statement outside a module|Cannot use (?:import|export) statement|TS(?:6133|6138|6192|6196|6198)\b|declared but its value is never read|all imports in import declaration are unused|module factory of .*jest\.mock|jest\.mock factory references|Invalid variable access|TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail, re.IGNORECASE))
 
 
 async def validate_unit_draft_with_repair(
@@ -895,7 +898,7 @@ async def validate_unit_draft_with_repair(
         if not is_repairable_transform_error(first_error):
             raise
         first_detail = str(first_error.detail)
-    repair_prompt = f'''Repair this generated {framework} unit test so it passes the project's syntax/transform check. Make the smallest necessary correction; preserve its intent and assertions. For Jest, every jest.mock factory must only use variables declared inside that factory. Return only a JSON object with a string "content" containing the complete corrected test source. Do not include markdown or claim the test was run.
+    repair_prompt = f'''Repair this generated {framework} unit test so it passes the project's syntax/transform check. Make the smallest necessary correction; preserve its intent and assertions. Remove unused imports or variables when the project reports TypeScript diagnostics such as TS6133. For Jest, every jest.mock factory must only use variables declared inside that factory. Return only a JSON object with a string "content" containing the complete corrected test source. Do not include markdown or claim the test was run.
 Transform error:
 {summarize_transform_failure(framework, first_detail)}
 Raw parser detail (use it only to fix the draft syntax; do not change project files):
