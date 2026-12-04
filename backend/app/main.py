@@ -1536,6 +1536,12 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
                     db.execute("UPDATE projects SET manager=?,scripts_json=? WHERE id=?", (manager, json.dumps(scripts), project["id"]))
         manager = detect_manager(root)
         command, label = package_manager_command(manager, name)
+        if test_files:
+            discovered = set(analyze_project(root)["e2e_test_files"])
+            if any(file not in discovered or Path(file).is_absolute() or ".." in Path(file).parts for file in test_files):
+                raise HTTPException(422, "Choose E2E test files from the detected Playwright list for the frontend codebase.")
+            command.extend(["--", *test_files])
+            label += f" · {len(test_files)} selected E2E file(s)"
         return command, f"{label} (frontend: {root})", root
     if not confirm_security_scope:
         raise HTTPException(400, "Confirm that this security assessment is limited to this registered local codebase.")
@@ -2709,20 +2715,23 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
             raise HTTPException(400, "Confirm that this security assessment is limited to this registered local codebase.")
         if payload.kind == "security" and not GEMINI_API_KEY:
             raise HTTPException(503, "The workspace administrator has not configured the team Gemini key on the server.")
-        if payload.kind == "unit" and payload.test_files:
+        if payload.kind in ("unit", "e2e") and payload.test_files:
             stored_analysis = json.loads(project["analysis_json"] or "{}")
-            selected_analysis = (stored_analysis.get("codebases") or {}).get(payload.codebase, stored_analysis)
-            discovered = set(selected_analysis.get("unit_test_files", []))
+            analysis_codebase = "frontend" if payload.kind == "e2e" else payload.codebase
+            selected_analysis = (stored_analysis.get("codebases") or {}).get(analysis_codebase, stored_analysis)
+            file_key = "e2e_test_files" if payload.kind == "e2e" else "unit_test_files"
+            discovered = set(selected_analysis.get(file_key, []))
             if not discovered or any(file not in discovered for file in payload.test_files):
-                raise HTTPException(422, "Choose unit-test files from the detected list for the selected codebase. Refresh project analysis if files changed.")
-        selection_note = f" · {len(payload.test_files)} selected test file(s)" if payload.kind == "unit" and payload.test_files else ""
+                suite = "E2E" if payload.kind == "e2e" else "unit-test"
+                raise HTTPException(422, f"Choose {suite} files from the detected list for the selected codebase. Refresh project analysis if files changed.")
+        selection_note = f" · {len(payload.test_files)} selected {payload.kind} file(s)" if payload.kind in ("unit", "e2e") and payload.test_files else ""
         label = f"Local runner · {payload.kind} ({payload.codebase}){selection_note}"
     else:
         command, label, run_root = run_command(project, payload.kind, payload.confirm_security_scope, payload.codebase, test_files=payload.test_files)
     run_id = str(uuid.uuid4())
     with connect_db() as db:
         try:
-            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase,test_files_json) VALUES(?,?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase, json.dumps(payload.test_files if payload.kind == "unit" else [])))
+            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase,test_files_json) VALUES(?,?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase, json.dumps(payload.test_files if payload.kind in ("unit", "e2e") else [])))
         except Exception as exc:
             if isinstance(exc, sqlite3.IntegrityError) or exc.__class__.__name__ == "UniqueViolation":
                 raise HTTPException(409, "A run is already active for this project.") from exc
