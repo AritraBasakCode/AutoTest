@@ -11,6 +11,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import traceback
 import uuid
 import urllib.error
@@ -742,13 +743,52 @@ def validate_generated_test_source(root: Path, relative_path: str, content: str,
     if not node:
         return {"status": "not_run", "validator": "Node.js unavailable", "message": "The draft is shown for review, but this device cannot run the project's JavaScript transformer. Install Node.js and project dependencies, then regenerate to validate it."}
     script = JEST_DRAFT_TRANSFORM_SCRIPT if framework == "Jest" else ESBUILD_DRAFT_TRANSFORM_SCRIPT
-    args = [node, "-e", script, str((root / relative_path).resolve())] if framework == "Jest" else [node, "-e", script, suffix]
+    temporary_path: Path | None = None
+    created_directories: list[Path] = []
+    if framework == "Jest":
+        target = project_file(root, relative_path)
+        parent = target.parent
+        ancestor = parent
+        while ancestor != root.resolve() and not ancestor.exists():
+            created_directories.append(ancestor)
+            ancestor = ancestor.parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            # Jest/Babel need a real filename to resolve per-path transforms and
+            # Babel overrides. Keep the temporary spec beside the intended output
+            # so it uses the same project configuration, then remove it in finally.
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(parent),
+                prefix=f"autotest-validation-{uuid.uuid4().hex}-",
+                suffix=f".test{suffix}",
+                delete=False,
+            ) as temporary_file:
+                temporary_file.write(content)
+                temporary_path = Path(temporary_file.name)
+        except OSError as exc:
+            for directory in created_directories:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise HTTPException(500, f"AutoTest could not prepare a temporary Jest validation file: {exc}") from exc
+    args = [node, "-e", script, str(temporary_path)] if framework == "Jest" else [node, "-e", script, suffix]
     try:
         result = subprocess.run(args, cwd=str(root), input=content, capture_output=True, text=True, timeout=60, check=False)
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "The project's test transformer took too long to validate this draft. No file was saved; retry after checking the Jest/Vitest configuration.") from exc
     except OSError as exc:
         return {"status": "not_run", "validator": f"{framework} transformer", "message": f"The project's test transformer could not start: {exc}. The draft still needs to be run by the project test command."}
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        for directory in created_directories:
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
     if result.returncode:
         raw_detail = (result.stderr or result.stdout).strip()
         detail = raw_detail[-4500:]
