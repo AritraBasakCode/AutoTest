@@ -453,7 +453,7 @@ def playwright_test_directory(root: Path) -> str:
         match = re.search(r"\btestDir\s*:\s*['\"]([^'\"]+)['\"]", config_text)
         if match:
             configured = Path(match.group(1).replace("\\", "/"))
-            if not configured.is_absolute() and all(part not in {".", ".."} for part in configured.parts):
+            if configured.parts and configured.as_posix() not in {"", "."} and not configured.is_absolute() and all(part not in {".", ".."} for part in configured.parts):
                 return configured.as_posix()
     for candidate in (root / "tests" / "e2e", root / "e2e", root / "playwright", root / "integration"):
         if candidate.is_dir():
@@ -1536,11 +1536,19 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
                     db.execute("UPDATE projects SET manager=?,scripts_json=? WHERE id=?", (manager, json.dumps(scripts), project["id"]))
         manager = detect_manager(root)
         command, label = package_manager_command(manager, name)
+        e2e_paths = list(test_files or [])
         if test_files:
             discovered = set(analyze_project(root)["e2e_test_files"])
             if any(file not in discovered or Path(file).is_absolute() or ".." in Path(file).parts for file in test_files):
                 raise HTTPException(422, "Choose E2E test files from the detected Playwright list for the frontend codebase.")
-            command.extend(["--", *test_files])
+        else:
+            # Playwright's default matcher also includes *.test.ts, which can
+            # accidentally execute Jest suites in backend repositories. Scope
+            # every AutoTest E2E run to discovered browser specs or the dedicated
+            # Playwright test directory used by Codegen.
+            e2e_paths = analyze_project(root)["e2e_test_files"] or [playwright_test_directory(root)]
+        command.extend(["--", *e2e_paths])
+        if test_files:
             label += f" · {len(test_files)} selected E2E file(s)"
         return command, f"{label} (frontend: {root})", root
     if not confirm_security_scope:
