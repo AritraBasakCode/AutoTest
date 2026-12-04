@@ -107,9 +107,6 @@
 :root[data-theme="dark"] .setup-tests-button { background: #27232f; border-color: #4b4262; color: #c7b8fa; }
 :root[data-theme="dark"] .empty-runs { color: #a5a5ad; }
 :root[data-theme="dark"] .theme-setting { border-color: #39393f; }
-:root[data-theme="dark"] .theme-options { background: #171719; border-color: #3b3b40; }
-:root[data-theme="dark"] .theme-options button { color: #aaaaB2; }
-:root[data-theme="dark"] .theme-options button.selected { background: #37373c; color: #fff; }
 :root[data-theme="dark"] .managed-key-status { background:#242428; border-color:#3d3d44; color:#dedee3; }
 :root[data-theme="dark"] .managed-key-status.ready { background:#1d2d24; border-color:#345a42; color:#a3d4b2; }
 :root[data-theme="dark"] .managed-key-status.missing { background:#30281d; border-color:#58452e; color:#e6c28f; }
@@ -201,6 +198,19 @@
 .theme-setting>div:first-child { display:flex; flex-direction:column; gap:4px; }
 .theme-setting>div:first-child b { color:#303036; font-size:10px; }
 .theme-setting>div:first-child small { color:#85858b; font-size:9px; }
-.theme-options { display:flex; gap:3px; padding:3px; border:1px solid #e8e8ed; border-radius:7px; background:#f5f5f7; }
-.theme-options button { height:29px; padding:0 9px; border:0; border-radius:5px; background:transparent; color:#66666d; display:flex; align-items:center; gap:5px; font:500 9px Inter,sans-serif; cursor:pointer; }
-.theme-options button.selected { background:white; color:#29292e; box-shadow:0 1px 3px #00000015; }
+
+/* From Uiverse.io by andrew-demchenk0 - https://uiverse.io/andrew-demchenk0/honest-stingray-90
+   MIT License, Copyright (c) andrew-demchenk0 (A) */
+.autotest-theme-switch{font-size:17px;position:relative;display:inline-block;width:64px;height:34px;flex:0 0 auto;cursor:pointer}
+.autotest-theme-switch-input{position:absolute;opacity:0;width:0;height:0}
+.autotest-theme-switch-slider{position:absolute;inset:0;background-color:#73c0fc;transition:.4s;border-radius:30px}
+.autotest-theme-switch-slider:before{position:absolute;content:"";height:30px;width:30px;border-radius:20px;left:2px;bottom:2px;z-index:2;background-color:#e8e8e8;transition:.4s}
+.autotest-theme-switch-sun svg{position:absolute;top:6px;left:36px;z-index:1;width:24px;height:24px}
+.autotest-theme-switch-moon svg{fill:#73c0fc;position:absolute;top:5px;left:5px;z-index:1;width:24px;height:24px}
+.autotest-theme-switch-sun svg{animation:autotest-theme-sun-rotate 15s linear infinite}
+@keyframes autotest-theme-sun-rotate{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}
+.autotest-theme-switch-moon svg{animation:autotest-theme-moon-tilt 5s linear infinite}
+@keyframes autotest-theme-moon-tilt{0%{transform:rotate(0deg)}25%{transform:rotate(-10deg)}75%{transform:rotate(10deg)}100%{transform:rotate(0deg)}}
+.autotest-theme-switch-input:checked + .autotest-theme-switch-slider{background-color:#183153}
+.autotest-theme-switch-input:focus-visible + .autotest-theme-switch-slider{outline:2px solid #705bc7;outline-offset:3px}
+.autotest-theme-switch-input:checked + .autotest-theme-switch-slider:before{transform:translateX(30px)}
