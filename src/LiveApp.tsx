@@ -92,6 +92,11 @@ function App() {
   const [e2eUserFlow, setE2eUserFlow] = useState('')
   const [generatedE2eTest, setGeneratedE2eTest] = useState<GeneratedTest | null>(null)
   const [e2eGenerationBusy, setE2eGenerationBusy] = useState(false)
+  const [e2eCodegenBusy, setE2eCodegenBusy] = useState(false)
+  const [e2eCodegenPath, setE2eCodegenPath] = useState('')
+  const [e2eCodegenCheckBusy, setE2eCodegenCheckBusy] = useState(false)
+  const [e2eCodegenTaskId, setE2eCodegenTaskId] = useState('')
+  const [e2eCodegenStatus, setE2eCodegenStatus] = useState('')
   const [expandedRun, setExpandedRun] = useState('')
   const [reportBusy, setReportBusy] = useState(false)
 
@@ -182,10 +187,47 @@ function App() {
     setSelectedUnitTestFiles([])
     setTemplateGenerationProgress('')
     setE2eBaseUrl(currentProject?.frontend_url ?? '')
+    setE2eCodegenPath('')
+    setE2eCodegenTaskId('')
+    setE2eCodegenStatus('')
     setSavedTestConfirmation('')
     setGeneratedE2eTest(null)
     setE2eUserFlow('')
   }, [selectedId])
+
+  useEffect(() => {
+    if (!selectedId || !e2eCodegenTaskId) return
+    let cancelled = false
+    let polling = false
+    const pollCodegenTask = async () => {
+      if (cancelled || polling) return
+      polling = true
+      try {
+        const task = await api.e2eCodegenStatus(selectedId, e2eCodegenTaskId)
+        if (cancelled) return
+        if (task.status === 'completed') {
+          const path = task.result?.file_path
+          setE2eCodegenTaskId('')
+          setE2eCodegenStatus('')
+          if (path) {
+            setE2eCodegenPath(path)
+            setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${path}.`)
+          } else setNotice('The runner started Codegen but did not return the test file path. Refresh analysis after recording.')
+        } else if (task.status === 'failed') {
+          setE2eCodegenTaskId('')
+          setE2eCodegenStatus('')
+          setNotice(task.error || 'Playwright setup did not finish. Check the runner and retry.')
+        } else {
+          setE2eCodegenStatus(task.status === 'running' ? 'Installing Playwright and Chromium on the connected computer…' : 'Waiting for the connected computer to prepare Playwright…')
+        }
+      } catch {
+        // Keep polling through brief hosted API cold starts or network interruptions.
+      } finally { polling = false }
+    }
+    void pollCodegenTask()
+    const timer = window.setInterval(() => { void pollCodegenTask() }, 2000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [selectedId, e2eCodegenTaskId])
 
   useEffect(() => { setSelectedUnitTestFiles([]) }, [runCodebase])
 
@@ -197,6 +239,9 @@ function App() {
 
   const activeRun = runs.some((run) => run.status === 'running' || run.status === 'queued')
   const selectedUnitAnalysis = analysis?.codebases?.[runCodebase] ?? analysis
+  const e2eAnalysis = analysis?.codebases?.frontend ?? analysis
+  const e2eReady = Boolean(e2eAnalysis?.e2e_script || (e2eAnalysis?.e2e_test_file_count ?? 0) > 0)
+  const e2eEligible = Boolean(project && project.source_type !== 'targets' && !(project.backend_root && !project.frontend_root) && (!analysis || !['Swift Package', 'iOS/Xcode'].includes(analysis.framework)))
   const selectedUnitScript = selectedUnitAnalysis?.unit_script ?? project?.unit_script
   const securityBudget = health?.security_max_budget_usd ?? 1
   const projectRunner = project?.runner_id ? runners.find((runner) => runner.id === project.runner_id && !runner.revoked_at) : undefined
@@ -267,6 +312,11 @@ function App() {
   const startRun = async (kind: Run['kind'], confirmSecurityScope = false) => {
     if (!project) { setProjectDialog(true); return }
     if (kind === 'security' && !confirmSecurityScope) { setSecurityDialog(true); return }
+    if (kind === 'e2e' && !e2eReady) {
+      document.getElementById('e2e-test-generator')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setNotice('Record a browser flow or generate an E2E spec before running Playwright.')
+      return
+    }
     setBusy(true)
     try {
       const codebase = kind === 'e2e' ? 'frontend' : kind === 'security' ? 'single' : runCodebase
@@ -363,6 +413,42 @@ function App() {
     finally { setE2eGenerationBusy(false) }
   }
 
+  const recordE2EFlow = async () => {
+    if (!project || !e2eBaseUrl.trim()) return
+    setE2eCodegenBusy(true)
+    setE2eCodegenPath('')
+    try {
+      const result = await api.startE2ECodegen(project.id, e2eBaseUrl.trim())
+      if (result.task_id) {
+        setE2eCodegenTaskId(result.task_id)
+        setE2eCodegenStatus('Waiting for the connected computer to prepare Playwright…')
+        setNotice('Playwright setup started on the connected computer. Keep the runner open while dependencies and Chromium are prepared.')
+      } else if (result.file_path) {
+        setE2eCodegenPath(result.file_path)
+        setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${result.file_path}.`)
+      } else setNotice('The runner did not start Playwright Codegen. Retry after checking the runner status.')
+    } catch (error) { setNotice((error as Error).message) }
+    finally { setE2eCodegenBusy(false) }
+  }
+
+  const checkE2ERecording = async () => {
+    if (!project || !e2eCodegenPath) return
+    setE2eCodegenCheckBusy(true)
+    try {
+      const fresh = await api.analyzeProject(project.id)
+      setAnalysis(fresh)
+      const files = fresh.e2e_test_files ?? []
+      const found = files.some((path) => path === e2eCodegenPath || path.endsWith(`/${e2eCodegenPath}`))
+      if (found) {
+        setE2eCodegenPath('')
+        setNotice(`Recorded test detected at ${e2eCodegenPath}. E2E testing is ready to run.`)
+      } else {
+        setNotice(`No recorded spec found yet. Finish and close the Playwright Inspector; the file will be saved to ${e2eCodegenPath}.`)
+      }
+    } catch (error) { setNotice((error as Error).message) }
+    finally { setE2eCodegenCheckBusy(false) }
+  }
+
   const saveGeneratedTest = async () => {
     if (!project || !generatedTest) return
     setSavingGeneratedTest(true)
@@ -388,7 +474,7 @@ function App() {
         const setup = await api.setupTestScripts(project.id)
         setAnalysis(setup.analysis)
         await loadProjects()
-        setNotice(setup.analysis.e2e_script ? `Saved ${savedPath}; ${setup.analysis.e2e_script} is ready to run.` : `Saved ${savedPath}. Install @playwright/test, then analyze scripts to enable E2E runs.`)
+        setNotice(setup.analysis.e2e_script ? `Saved ${savedPath}; ${setup.analysis.e2e_script} is ready to run.` : `Saved ${savedPath}. Playwright and Chromium will be set up automatically when you run E2E tests.`)
       } catch (error) {
         setNotice(`Saved ${savedPath}, but automatic script setup failed: ${(error as Error).message}`)
         api.analyzeProject(project.id).then(setAnalysis).catch(() => undefined)
@@ -518,15 +604,27 @@ function App() {
         {project ? <>
           <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} test scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/><span>{remoteRunnerMode ? (projectRunnerOnline ? `Runner online · ${projectRunner?.os_name ?? 'device'}` : 'Runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner starting')}</span><span className="runtime-divider">·</span><span>{aiConfigs.e2e.configured ? 'E2E AI ready' : 'E2E provider needed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
           {projectAnalysisLoading && <div className="inline-loading"><LoadingIndicator label="Analyzing the connected project…"/></div>}
-          {analysis && <section className="analysis-panel"><div className="analysis-icon"><Sparkles size={17}/></div><div className="analysis-content"><div className="analysis-title">Codebase test analysis <span>{analysis.framework}</span></div><p>Found {analysis.source_file_count} source files · {analysis.unit_test_file_count} unit test files · {analysis.e2e_test_file_count} E2E test files</p>{analysis.codebases && Object.entries(analysis.codebases).map(([name, item]) => item && <div className="analysis-detections" key={name}><span>{name === 'frontend' ? 'Frontend' : 'Backend'}: <b>{item.source_file_count} source · {item.unit_test_file_count} unit tests · {item.e2e_test_file_count} E2E tests</b></span><span>Runner: <b>{item.unit_runner ?? 'not detected'}</b></span></div>)}<div className="analysis-detections"><span>Platforms: <b>{analysis.platforms.join(' + ')}</b></span><span>Unit runner: <b>{analysis.unit_runner ?? 'not detected'}</b></span></div><div className="analysis-detections"><span>E2E runner: <b>{analysis.e2e_runner ?? 'not detected'}</b></span></div>{analysis.native_test_setup && <small className="analysis-warning">Native iOS testing: {analysis.native_test_setup}. A registered React Native JavaScript test script can still run separately.</small>}{analysis.unit_test_file_count === 0 && <small className="analysis-warning">No unit tests were found in the primary codebase. Add test files before expecting meaningful pass/fail results.</small>}{analysis.missing_e2e_script && !analysis.playwright_installed && <small className="analysis-warning">Playwright is not installed. Add <code>@playwright/test</code> and E2E tests to enable browser E2E runs.</small>}{analysis.template_candidates?.length ? <><small>{analysis.template_candidates.length} default test template{analysis.template_candidates.length === 1 ? '' : 's'} match detected source files. {analysis.applied_test_templates?.length ?? 0} previously saved templates are already covered.</small><div className="analysis-detections">{analysis.template_candidates.map((candidate) => <span key={`${candidate.codebase}:${candidate.template_id}`}>{candidate.title} · {candidate.codebase} · <code>{candidate.source_file}</code></span>)}</div></> : <small>No default-template source matches detected yet. The login, OTP, API, and service templates are matched from source file names.</small>}{templateGenerationProgress && <small role="status" className="analysis-warning">{templateGenerationProgress}</small>}</div><div className="analysis-actions">{(analysis.missing_unit_script || Object.values(analysis.codebases ?? {}).some((item) => item?.missing_unit_script) || (analysis.missing_e2e_script && analysis.playwright_installed)) && <button className="setup-tests-button" disabled={analysisBusy || templateGenerationBusy} onClick={setupTestScripts}>{analysisBusy ? <LoadingIndicator label="Setting up scripts…" compact/> : <>Set up test scripts <ArrowRight size={14}/></>}</button>}<button className="setup-tests-button" disabled={templateGenerationBusy || analysisBusy || !aiConfigs.unit.configured} onClick={generateTemplateTests}>{templateGenerationBusy ? <LoadingIndicator label={templateGenerationProgress || 'Generating template tests…'} compact/> : <>Analyze &amp; generate default tests <ArrowRight size={14}/></>}</button></div></section>}
+          {analysis && <section className="analysis-panel"><div className="analysis-icon"><Sparkles size={17}/></div><div className="analysis-content"><div className="analysis-title">Codebase test analysis <span>{analysis.framework}</span></div><p>Found {analysis.source_file_count} source files · {analysis.unit_test_file_count} unit test files · {analysis.e2e_test_file_count} E2E test files</p>{analysis.codebases && Object.entries(analysis.codebases).map(([name, item]) => item && <div className="analysis-detections" key={name}><span>{name === 'frontend' ? 'Frontend' : 'Backend'}: <b>{item.source_file_count} source · {item.unit_test_file_count} unit tests · {item.e2e_test_file_count} E2E tests</b></span><span>Runner: <b>{item.unit_runner ?? 'not detected'}</b></span></div>)}<div className="analysis-detections"><span>Platforms: <b>{analysis.platforms.join(' + ')}</b></span><span>Unit runner: <b>{analysis.unit_runner ?? 'not detected'}</b></span></div><div className="analysis-detections"><span>E2E runner: <b>{analysis.e2e_runner ?? 'not detected'}</b></span></div>{analysis.native_test_setup && <small className="analysis-warning">Native iOS testing: {analysis.native_test_setup}. A registered React Native JavaScript test script can still run separately.</small>}{analysis.unit_test_file_count === 0 && <small className="analysis-warning">No unit tests were found in the primary codebase. Add test files before expecting meaningful pass/fail results.</small>}{analysis.missing_e2e_script && !analysis.playwright_installed && <small className="analysis-warning">No Playwright setup detected yet. Use <b>Record browser flow</b> to install Playwright and Chromium and create the first spec automatically.</small>}{analysis.template_candidates?.length ? <><small>{analysis.template_candidates.length} default test template{analysis.template_candidates.length === 1 ? '' : 's'} match detected source files. {analysis.applied_test_templates?.length ?? 0} previously saved templates are already covered.</small><div className="analysis-detections">{analysis.template_candidates.map((candidate) => <span key={`${candidate.codebase}:${candidate.template_id}`}>{candidate.title} · {candidate.codebase} · <code>{candidate.source_file}</code></span>)}</div></> : <small>No default-template source matches detected yet. The login, OTP, API, and service templates are matched from source file names.</small>}{templateGenerationProgress && <small role="status" className="analysis-warning">{templateGenerationProgress}</small>}</div><div className="analysis-actions">{(analysis.missing_unit_script || Object.values(analysis.codebases ?? {}).some((item) => item?.missing_unit_script) || (analysis.missing_e2e_script && analysis.playwright_installed)) && <button className="setup-tests-button" disabled={analysisBusy || templateGenerationBusy} onClick={setupTestScripts}>{analysisBusy ? <LoadingIndicator label="Setting up scripts…" compact/> : <>Set up test scripts <ArrowRight size={14}/></>}</button>}<button className="setup-tests-button" disabled={templateGenerationBusy || analysisBusy || !aiConfigs.unit.configured} onClick={generateTemplateTests}>{templateGenerationBusy ? <LoadingIndicator label={templateGenerationProgress || 'Generating template tests…'} compact/> : <>Analyze &amp; generate default tests <ArrowRight size={14}/></>}</button></div></section>}
           {project.source_type !== 'targets' && analysis && <>
             <section className="test-generator"><div><b><Sparkles size={14}/> Generate unit tests with {aiConfigs.unit.model}</b><small>Choose a reusable test template and the source file it should cover. Review, save, and run the generated script once; it will then remain in the project.</small></div>{project.frontend_root && project.backend_root && <div className="codebase-selector"><label htmlFor="unit-codebase">Unit test codebase · generation and runs</label><select id="unit-codebase" value={runCodebase} onChange={(event) => { setRunCodebase(event.target.value as 'frontend' | 'backend'); setGenerationSource(''); setGeneratedTest(null) }}><option value="frontend">Frontend · {project.frontend_root}</option><option value="backend">Backend · {project.backend_root}</option></select></div>}<div className="unit-template-picker"><label htmlFor="unit-test-template">Reusable test template</label><select id="unit-test-template" value={selectedUnitTemplateId} disabled={generationBusy || unitTestTemplates.length === 0} onChange={(event) => { setSelectedUnitTemplateId(event.target.value); setGeneratedTest(null) }}><option value="">General unit test (no template)</option>{unitTestTemplates.map((template) => <option key={template.id} value={template.id}>{template.title}</option>)}</select>{selectedUnitTemplate && <small>{selectedUnitTemplate.description} Only behavior implemented in the selected source will be tested.</small>}</div><div className="generator-controls"><div className="source-file-picker"><input aria-label="Source file path" role="combobox" aria-autocomplete="list" aria-expanded={sourceDropdownOpen && matchingGenerationSources.length > 0} aria-controls="unit-source-options" placeholder="Choose a detected source file or enter its relative path" value={generationSource} onFocus={() => setSourceDropdownOpen(true)} onBlur={() => window.setTimeout(() => setSourceDropdownOpen(false), 120)} onKeyDown={(event) => { if (event.key === 'Escape') setSourceDropdownOpen(false); if (event.key === 'ArrowDown') setSourceDropdownOpen(true) }} onChange={(event) => { setGenerationSource(event.target.value); setSourceDropdownOpen(true) }}/>{sourceDropdownOpen && matchingGenerationSources.length > 0 && <div className="source-file-options" id="unit-source-options" role="listbox" aria-label="Detected source files">{matchingGenerationSources.map((path) => <button type="button" role="option" aria-selected={generationSource === path} key={path} title={path} onMouseDown={(event) => event.preventDefault()} onClick={() => { setGenerationSource(path); setSourceDropdownOpen(false) }}>{path}</button>)}</div>}</div><button className="secondary-button" disabled={generationBusy || !generationSource.trim() || !aiConfigs.unit.configured} onClick={generateUnitTests}>{generationBusy ? <LoadingIndicator label="Generating and validating…" compact/> : !aiConfigs.unit.configured ? 'Set up unit-test provider' : 'Generate and validate'}</button></div><div className="unit-helper-files"><b>Helper files detected</b>{unitHelperFiles.length ? <ul>{unitHelperFiles.map((path) => <li key={path}><code>{path}</code></li>)}</ul> : <span>No helper files detected.</span>}</div>{savedTestConfirmation && <div role="status" className="saved-test-confirmation">{savedTestConfirmation}</div>}<small className="ai-data-note">Only the selected source and listed helper files, if any, plus compact test settings are sent to Gemini. {!aiConfigs.unit.configured && <button className="text-button" onClick={openSettings}>Configure unit-test provider</button>}</small>{generatedTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedTest.codebase} · {generatedTest.template_id ? `${unitTestTemplates.find((template) => template.id === generatedTest.template_id)?.title ?? 'Reusable template'} · ` : ''}{generatedTest.file_path}</b><span>{generatedTest.model}</span></div><pre>{generatedTest.content}</pre>{generatedTest.validation && <div className={"generated-validation " + generatedTest.validation.status} role="status"><b>{generatedTest.validation.validator}</b><span>{generatedTest.validation.message}</span></div>}<div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedTest(null)}>Discard</button><button className="primary-button" disabled={savingGeneratedTest} onClick={saveGeneratedTest}>{savingGeneratedTest ? <LoadingIndicator label="Saving…" compact/> : generatedTest.validation?.status === 'passed' ? 'Approve and save test' : 'Save unvalidated draft'}</button></div></div>}</section>
-            <section className="test-generator"><div><b><Sparkles size={14}/> Generate E2E tests with {aiConfigs.e2e.model}</b><small>Describe a browser journey. The selected provider drafts a Playwright test for review; your app must be running at the URL.</small></div><div className="generator-controls"><input aria-label="Application URL for E2E test" type="url" placeholder="http://localhost:3000" value={e2eBaseUrl} onChange={(event) => setE2eBaseUrl(event.target.value)}/></div><textarea className="e2e-flow-input" aria-label="E2E user journey" placeholder="Example: Open the sign-in page, enter a valid username and password, submit, and verify the projects dashboard appears." value={e2eUserFlow} onChange={(event) => setE2eUserFlow(event.target.value)}/><div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eGenerationBusy || !e2eBaseUrl.trim() || e2eUserFlow.trim().length < 10 || !aiConfigs.e2e.configured} onClick={generateE2ETests}>{e2eGenerationBusy ? <LoadingIndicator label="Generating…" compact/> : !aiConfigs.e2e.configured ? 'Set up E2E provider' : 'Generate E2E test'}</button>{!aiConfigs.e2e.configured && <button className="text-button" onClick={openSettings}>Configure E2E provider</button>}</div><small className="ai-data-note">Configure an E2E provider first. The journey and selected page/route source files are sent to that provider. Check the provider’s terms before sending private code. Test only apps you own or are authorized to test.</small>{generatedE2eTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedE2eTest.file_path}</b><span>{generatedE2eTest.model}</span></div><pre>{generatedE2eTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedE2eTest(null)}>Discard</button><button className="primary-button" disabled={e2eSaveBusy} onClick={saveGeneratedE2eTest}>{e2eSaveBusy ? <LoadingIndicator label="Saving and setting up…" compact/> : 'Approve and save E2E test'}</button></div></div>}</section>
+            <section className="test-generator" id="e2e-test-generator">
+              <div><b><Sparkles size={14}/> Playwright E2E tests</b><small>Enter the running app URL, then record a browser flow or ask AI to draft a test. Recording runs on the connected computer and does not need an AI key.</small></div>
+              <div className="generator-controls"><input aria-label="Application URL for E2E test" type="url" placeholder="http://localhost:3000" value={e2eBaseUrl} onChange={(event) => setE2eBaseUrl(event.target.value)}/></div>
+              <div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eCodegenBusy || !!e2eCodegenTaskId || !e2eBaseUrl.trim() || !e2eEligible || (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok')} onClick={recordE2EFlow}>{e2eCodegenBusy || e2eCodegenTaskId ? <LoadingIndicator label={e2eCodegenStatus || 'Preparing Playwright…'} compact/> : 'Record browser flow'}</button>{e2eCodegenPath && <button className="text-button" disabled={e2eCodegenCheckBusy} onClick={checkE2ERecording}>{e2eCodegenCheckBusy ? <LoadingIndicator label="Checking…" compact/> : 'Check recording'}</button>}</div>
+              {e2eCodegenTaskId && <div className="e2e-recording-status" role="status"><b>{e2eCodegenStatus || 'Preparing Playwright…'}</b><span>Keep the runner open. First-time dependency and browser installation can take a few minutes.</span></div>}
+              {e2eCodegenPath && <div className="e2e-recording-status" role="status"><b>Recording started</b><span>Perform your flow in the Playwright browser. Close the browser and Inspector to finish; then check that the spec was saved at <code>{e2eCodegenPath}</code>. Codegen records typed values in the file, so use test credentials and review the script before sharing it.</span></div>}
+              <div className="e2e-ai-divider"><span>or generate from a written journey</span></div>
+              <div><b className="e2e-ai-title"><Sparkles size={14}/> Generate E2E tests with {aiConfigs.e2e.model}</b><small>Describe the expected browser journey. Review the draft before saving it.</small></div>
+              <textarea className="e2e-flow-input" aria-label="E2E user journey" placeholder="Example: Open the sign-in page, enter a valid username and password, submit, and verify the projects dashboard appears." value={e2eUserFlow} onChange={(event) => setE2eUserFlow(event.target.value)}/>
+              <div className="generator-controls e2e-generate-controls"><button className="secondary-button" disabled={e2eGenerationBusy || !e2eBaseUrl.trim() || e2eUserFlow.trim().length < 10 || !aiConfigs.e2e.configured} onClick={generateE2ETests}>{e2eGenerationBusy ? <LoadingIndicator label="Generating…" compact/> : !aiConfigs.e2e.configured ? 'Set up E2E provider' : 'Generate E2E test'}</button>{!aiConfigs.e2e.configured && <button className="text-button" onClick={openSettings}>Configure E2E provider</button>}</div>
+              <small className="ai-data-note">AI generation sends the journey and selected page/route source files to the configured provider. Check its terms before sending private code. Test only apps you own or are authorized to test.</small>
+              {generatedE2eTest && <div className="generated-preview"><div className="generated-preview-head"><b>{generatedE2eTest.file_path}</b><span>{generatedE2eTest.model}</span></div><pre>{generatedE2eTest.content}</pre><div className="generated-preview-actions"><button className="secondary-button" onClick={() => setGeneratedE2eTest(null)}>Discard</button><button className="primary-button" disabled={e2eSaveBusy} onClick={saveGeneratedE2eTest}>{e2eSaveBusy ? <LoadingIndicator label="Saving and setting up…" compact/> : 'Approve and save E2E test'}</button></div></div>}
+            </section>
           </>}
           <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Sparkles size={17}/>} label="Unit-test draft model" value={aiConfigs.unit.configured ? 'Ready' : 'Setup'} change={aiConfigs.unit.model} note="Unit-test drafts" tone="orange" chart="security"/></section>
           <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Runs the unit-test command configured by the project.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div>{(selectedUnitAnalysis?.unit_test_files?.length ?? 0) > 0 && selectedUnitAnalysis?.package_manager !== 'swiftpm' && selectedUnitAnalysis?.package_manager !== 'xcode' && <details className="unit-file-selection"><summary>Select specific unit test files <span>{selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'All files will run'}</span></summary><p>Choose files to run only those tests. Leave all unchecked to run the full unit-test suite.</p><div className="unit-file-list">{selectedUnitAnalysis!.unit_test_files.map((path) => <label key={path}><input type="checkbox" checked={selectedUnitTestFiles.includes(path)} onChange={(event) => setSelectedUnitTestFiles((current) => event.target.checked ? [...current, path] : current.filter((file) => file !== path))}/><code title={path}>{path}</code></label>)}</div><button type="button" className="text-button" onClick={() => setSelectedUnitTestFiles([])}>Clear selection (run all)</button></details>}<div className="test-cards">
             <TestCard icon={<FlaskConical size={18}/>} tone="purple" title="Unit tests" tag="UNIT" detail="Runs the discovered script in the selected codebase." meta={selectedUnitScript ? `${selectedUnitAnalysis?.package_manager ?? project.manager} run ${selectedUnitScript}` : 'Add test:unit or test script'} disabled={!selectedUnitScript || activeRun || busy} busy={busy} onRun={() => startRun('unit')}/>
-            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs frontend Playwright tests; installs Playwright and Chromium on the first run if needed." meta={project.e2e_script ? `${project.manager} run ${project.e2e_script}` : analysis?.e2e_test_file_count ? 'First run configures Playwright + Chromium' : 'Generate or add an E2E spec first'} disabled={(!project.e2e_script && !(analysis?.e2e_test_file_count ?? 0)) || activeRun || busy} busy={busy} onRun={() => startRun('e2e')}/>
+            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs browser specs on the connected computer. First use installs Playwright and Chromium automatically." meta={!e2eEligible ? 'Connect a frontend or app folder' : (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok') ? 'Connect the local runner to continue' : e2eAnalysis?.e2e_script ? `${e2eAnalysis.package_manager} run ${e2eAnalysis.e2e_script}` : e2eReady ? `${e2eAnalysis?.e2e_test_file_count} Playwright spec${e2eAnalysis?.e2e_test_file_count === 1 ? '' : 's'} ready` : 'Record a browser flow to create the first spec'} disabled={!e2eEligible || !analysis || activeRun || busy || (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok')} busy={busy} actionLabel={e2eReady ? 'Run' : 'Record'} onRun={() => { if (e2eReady) void startRun('e2e'); else { document.getElementById('e2e-test-generator')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); setNotice('Enter your app URL and record a browser flow to create the first E2E spec.') } }}/>
             <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security testing" tag={securityReady ? 'STRIX' : 'SETUP'} detail="Run a scoped Strix security assessment against the connected local repositories." meta={activeRun ? 'Another test run is active. Finish or cancel it first.' : busy ? 'Another app operation is in progress.' : !aiConfigs.security.configured ? 'Workspace Gemini key is not configured' : !securityRuntimeReady ? (remoteRunnerMode ? 'Connect an online runner with Strix and Docker' : 'Install Strix and start Docker') : `${aiConfigs.security.model} · up to ${securityBudget} per scan`} disabled={busy || activeRun} busy={busy} actionLabel={!aiConfigs.security.configured ? 'Configure' : !securityRuntimeReady ? 'Check setup' : 'Run'} onRun={() => { if (!aiConfigs.security.configured) void openSettings(); else if (!securityRuntimeReady) setNotice(remoteRunnerMode ? 'An online runner with Strix and Docker is required for security scans.' : 'Security scans need Strix and a running Docker Desktop.'); else setSecurityDialog(true) }}/>
           </div></section>
           <section className="runs-section"><div className="section-heading runs-heading"><div><h2>{activeNav === 'Test runs' ? 'Test run history' : 'Recent activity'}</h2><p>Live status, exit codes, and captured runner output.</p></div><div className="run-actions"><button className="secondary-button" disabled={!runs.length || reportBusy} onClick={exportRunReport}>{reportBusy ? <LoadingIndicator label="Preparing PDF…" compact/> : 'Export PDF report'}</button><button className="icon-button more-runs" onClick={() => loadRuns()} aria-label="Refresh runs"><MoreHorizontal size={19}/></button></div></div>

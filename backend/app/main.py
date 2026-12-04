@@ -441,6 +441,105 @@ def inspect_project(root: Path) -> tuple[str, dict[str, str]]:
 
 
 TEST_FILE_PATTERN = re.compile(r"(?:\.test|\.spec)\.(?:[cm]?[jt]sx?)$|Tests\.swift$", re.IGNORECASE)
+
+
+def playwright_test_directory(root: Path) -> str:
+    """Choose a path that the project's Playwright testDir will discover."""
+    for config_file in root.glob("playwright.config.*"):
+        try:
+            config_text = config_file.read_text(encoding="utf-8", errors="ignore")[:100_000]
+        except OSError:
+            continue
+        match = re.search(r"\btestDir\s*:\s*['\"]([^'\"]+)['\"]", config_text)
+        if match:
+            configured = Path(match.group(1).replace("\\", "/"))
+            if not configured.is_absolute() and all(part not in {".", ".."} for part in configured.parts):
+                return configured.as_posix()
+    for candidate in (root / "tests" / "e2e", root / "e2e", root / "playwright", root / "integration"):
+        if candidate.is_dir():
+            return candidate.relative_to(root).as_posix()
+    return "tests/e2e"
+
+
+def validate_e2e_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("invalid URL")
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("Enter a valid running application URL, such as http://localhost:3000.") from exc
+    return value.strip().rstrip("/")
+
+
+def playwright_codegen_command(manager: str, output_path: str, base_url: str) -> list[str]:
+    arguments = ["codegen", "--target=playwright-test", "--output", output_path, base_url]
+    if manager == "npm":
+        arguments = ["exec", "--", "playwright", *arguments]
+    elif manager == "pnpm":
+        arguments = ["exec", "playwright", *arguments]
+    elif manager == "yarn":
+        arguments = ["playwright", *arguments]
+    else:
+        arguments = ["x", "playwright", *arguments]
+    if os.name == "nt" and manager != "bun":
+        executable = {"npm": "npm.cmd", "pnpm": "pnpm.cmd", "yarn": "yarn.cmd"}[manager]
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", executable, *arguments]
+    return [manager, *arguments]
+
+
+def start_playwright_codegen(root: Path, base_url: str) -> dict[str, str]:
+    """Install first-run Playwright requirements and open the interactive recorder."""
+    root = root.resolve()
+    if not (root / "package.json").is_file():
+        raise ValueError("The connected frontend folder needs a package.json to use Playwright Codegen.")
+    base_url = validate_e2e_url(base_url)
+    manager = detect_manager(root)
+    try:
+        package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read the frontend package.json: {exc}") from exc
+    dependencies = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+
+    def run_setup(command: list[str], label: str) -> None:
+        try:
+            completed = subprocess.run(command, cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"{label} did not finish: {exc}") from exc
+        if completed.returncode:
+            detail = (completed.stderr or completed.stdout or "").strip()[-1800:]
+            raise ValueError(f"{label} failed. {detail}")
+
+    missing = missing_project_dependencies(root, package)
+    if missing:
+        run_setup(package_install_command(manager), "Installing the project's dependencies")
+    if "@playwright/test" not in dependencies and "playwright" not in dependencies:
+        run_setup(playwright_add_command(manager), "Installing Playwright")
+    run_setup(playwright_browser_command(manager), "Installing the Playwright Chromium browser")
+
+    output_dir = playwright_test_directory(root)
+    target_dir = project_file(root, output_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    filename = f"autotest-recorded-{stamp}.spec.ts"
+    target = target_dir / filename
+    counter = 2
+    while target.exists():
+        filename = f"autotest-recorded-{stamp}-{counter}.spec.ts"
+        target = target_dir / filename
+        counter += 1
+    relative_path = target.relative_to(root).as_posix()
+    command = playwright_codegen_command(manager, relative_path, base_url)
+    options: dict[str, object] = {"cwd": str(root), "stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
+    else:
+        options["start_new_session"] = True
+    try:
+        subprocess.Popen(command, **options)
+    except OSError as exc:
+        raise ValueError(f"Could not open Playwright Codegen: {exc}") from exc
+    return {"file_path": relative_path, "status": "recording"}
 SOURCE_EXTENSIONS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".swift", ".kt", ".java"}
 UNIT_TEST_CONFIG_PREFIXES = ("jest.config.", "babel.config.", "metro.config.", "react-native.config.", "vitest.config.", "vite.config.", "webpack.config.", "rollup.config.", "eslint.config.", "prettier.config.", "postcss.config.", "tailwind.config.", ".eslintrc.", ".prettierrc.", ".babelrc.", ".swcrc.")
 IGNORED_DIRECTORIES = {".git", ".next", ".nuxt", ".venv", "node_modules", "dist", "build", "coverage", "vendor"}
@@ -664,7 +763,9 @@ def analyze_project(root: Path) -> dict[str, object]:
     if xcode_projects:
         test_frameworks.append("XCTest (Xcode project detected)")
     playwright_installed = "@playwright/test" in dependencies or "playwright" in dependencies
-    playwright_config = False
+    playwright_script = any("playwright" in str(value).lower() for value in scripts.values())
+    playwright_config = any(root.glob("playwright.config.*"))
+    configured_test_dir = Path(playwright_test_directory(root)).parts
     file_count = 0
     for current, directories, filenames in os.walk(root, followlinks=False):
         directories[:] = [directory for directory in directories if directory not in IGNORED_DIRECTORIES and not directory.startswith(".")]
@@ -675,10 +776,14 @@ def analyze_project(root: Path) -> dict[str, object]:
             path = Path(current) / filename
             relative = path.relative_to(root).as_posix()
             suffix = path.suffix.lower()
-            if filename.startswith("playwright.config.") or filename.startswith("cypress.config."):
-                playwright_config = playwright_config or filename.startswith("playwright.config.")
             if TEST_FILE_PATTERN.search(filename):
-                if any(segment.lower() in {"e2e", "playwright", "integration"} for segment in path.relative_to(root).parts[:-1]):
+                relative_parts = path.relative_to(root).parts
+                parent_parts = {segment.lower() for segment in relative_parts[:-1]}
+                under_playwright_test_dir = bool(configured_test_dir) and tuple(part.lower() for part in relative_parts[:len(configured_test_dir)]) == tuple(part.lower() for part in configured_test_dir)
+                playwright_spec = playwright_installed or playwright_config or playwright_script
+                is_playwright_spec = ".spec." in path.name.lower()
+                common_playwright_spec = is_playwright_spec and bool(parent_parts & {"test", "tests", "spec", "specs"})
+                if parent_parts & {"e2e", "playwright", "integration"} or (playwright_spec and is_playwright_spec and (under_playwright_test_dir or common_playwright_spec or not relative_parts[:-1])):
                     e2e_files.append(relative)
                 else:
                     unit_files.append(relative)
@@ -700,7 +805,7 @@ def analyze_project(root: Path) -> dict[str, object]:
         unit_runner = "Swift Package Testing (swift test)"
     elif xcode_projects:
         unit_runner += " · iOS/XCTest requires macOS and an XCTest target"
-    e2e_runner = "Playwright" if playwright_installed or playwright_config else None
+    e2e_runner = "Playwright" if playwright_installed or playwright_config or playwright_script else None
     package_scripts = {str(k): str(v) for k, v in scripts.items() if isinstance(k, str) and isinstance(v, str)}
     unit_helper_files: list[str] = []
     if package_file.is_file():
@@ -984,6 +1089,10 @@ class GenerateE2ETestsRequest(BaseModel):
     base_url: str = Field(min_length=1, max_length=2048)
 
 
+class StartE2ECodegenRequest(BaseModel):
+    base_url: str = Field(min_length=1, max_length=2048)
+
+
 class SaveGeneratedTestRequest(BaseModel):
     file_path: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=60000)
@@ -1085,6 +1194,8 @@ def selected_codebase_root(project: sqlite3.Row | dict[str, object], codebase: s
     roots = project_codebase_roots(project)
     if codebase in roots:
         return roots[codebase]
+    if codebase == "frontend" and set(roots) == {"single"}:
+        return roots["single"]
     if codebase == "single" and len(roots) == 1:
         return next(iter(roots.values()))
     raise HTTPException(422, f"The project has no connected {codebase} codebase.")
@@ -2117,6 +2228,24 @@ async def queue_runner_task(project: sqlite3.Row | dict[str, object], task_type:
     raise HTTPException(504, "The local runner did not respond in time. Make sure its terminal is still running the runner polling command, then retry.")
 
 
+def queue_runner_task_deferred(project: sqlite3.Row | dict[str, object], task_type: str, payload: dict[str, object]) -> str:
+    """Queue a long runner task and return immediately so hosted HTTP proxies do not time it out."""
+    if not project["runner_id"]:
+        raise HTTPException(409, "Connect a local runner to this project before starting Playwright Codegen.")
+    with connect_db() as db:
+        online_since = (datetime.now(timezone.utc) - timedelta(seconds=45)).isoformat()
+        runner = db.execute("SELECT id FROM runners WHERE id=? AND owner_id=? AND revoked_at IS NULL AND last_seen_at>=?", (project["runner_id"], CURRENT_USER.get(), online_since)).fetchone()
+        if not runner:
+            raise HTTPException(409, "This project's local runner is offline. Start the runner on the computer that has the project files.")
+        project_id = project["id"]
+        active = db.execute("SELECT COUNT(*) AS count FROM runs WHERE project_id=? AND status IN ('queued','running')", (project_id,)).fetchone()["count"]
+        if active:
+            raise HTTPException(409, "Wait for the active test run to finish before starting Playwright Codegen.")
+        task_id = str(uuid.uuid4())
+        db.execute("INSERT INTO runner_tasks(id,project_id,runner_id,owner_id,task_type,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?)", (task_id, project_id, project["runner_id"], CURRENT_USER.get(), task_type, json.dumps(payload), "queued", now()))
+    return task_id
+
+
 @app.post("/api/runners/{runner_id}/projects/select")
 async def select_project_from_runner(runner_id: str, payload: RunnerProjectSelectionRequest) -> dict[str, object]:
     online_since = (datetime.now(timezone.utc) - timedelta(seconds=45)).isoformat()
@@ -2214,14 +2343,10 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
 
 
 async def generate_e2e_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateE2ETestsRequest) -> dict[str, str]:
-    base_url = payload.base_url.strip()
     try:
-        parsed = urlsplit(base_url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
-            raise ValueError("invalid URL")
-        parsed.port
+        base_url = validate_e2e_url(payload.base_url)
     except ValueError as exc:
-        raise HTTPException(422, "Enter a valid running application URL, such as http://localhost:3000.") from exc
+        raise HTTPException(422, str(exc)) from exc
     context = await queue_runner_task(project, "read-e2e-context", {}, timeout=180)
     package_text = str(context.get("package_text", ""))
     source_context = str(context.get("context", ""))
@@ -2233,11 +2358,12 @@ async def generate_e2e_test_via_runner(project: sqlite3.Row | dict[str, object],
         raise HTTPException(502, "Gemini returned an incomplete Playwright draft. No project files were changed; retry generation.")
     occupied = {str(item) for item in context.get("occupied", [])}
     stem = filename.removesuffix(".spec.ts")
-    candidate = f"tests/e2e/{filename}"
+    output_dir = str(context.get("output_dir") or "tests/e2e")
+    candidate = f"{output_dir}/{filename}"
     version = 2
     while filename in occupied:
         filename = f"{stem}-{version}.spec.ts"
-        candidate = f"tests/e2e/{filename}"
+        candidate = f"{output_dir}/{filename}"
         version += 1
     return {"file_path": candidate, "content": content, "model": AI_CONFIGS["e2e"]["model"], "codebase": "frontend"}
 
@@ -2403,16 +2529,13 @@ async def generate_e2e_tests(project_id: str, payload: GenerateE2ETestsRequest) 
         return await generate_e2e_test_via_runner(project, payload)
     root = selected_codebase_root(project, "frontend") if project["frontend_root"] else Path(project["root"]).resolve()
     package_file = root / "package.json"
+    if not package_file.is_file():
+        raise HTTPException(422, "The connected frontend folder needs a package.json before AutoTest can generate Playwright tests.")
     try:
         package_text = package_file.read_text(encoding="utf-8")[:12000]
-        base_url = payload.base_url.strip()
-        parsed_url = urlsplit(base_url)
-        if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname or parsed_url.username or parsed_url.password:
-            raise ValueError("invalid URL")
-        parsed_url.port  # Validate a supplied port without disallowing localhost development ports.
-        base_url = base_url.rstrip("/")
+        base_url = validate_e2e_url(payload.base_url)
     except (OSError, ValueError) as exc:
-        raise HTTPException(422, "Enter a valid running application URL, including its port when needed (for example http://localhost:3000).") from exc
+        raise HTTPException(422, str(exc)) from exc
 
     context: list[str] = []
     selected_context = 0
@@ -2454,20 +2577,68 @@ Relevant application code, if detected:
     content = str(result.get("content", "")).strip()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+\.spec\.ts", filename) or not content:
         raise HTTPException(502, "Gemini returned an invalid Playwright test. Retry generation.")
-    return {"file_path": f"tests/e2e/{filename}", "content": content, "model": AI_CONFIGS["e2e"]["model"], "codebase": "frontend"}
+    output_dir = playwright_test_directory(root)
+    stem = filename.removesuffix(".spec.ts")
+    candidate = f"{output_dir}/{filename}"
+    version = 2
+    while project_file(root, candidate).exists():
+        filename = f"{stem}-{version}.spec.ts"
+        candidate = f"{output_dir}/{filename}"
+        version += 1
+    return {"file_path": candidate, "content": content, "model": AI_CONFIGS["e2e"]["model"], "codebase": "frontend"}
+
+
+@app.post("/api/projects/{project_id}/e2e/codegen")
+async def start_e2e_codegen(project_id: str, payload: StartE2ECodegenRequest) -> dict[str, str]:
+    project = get_project(project_id)
+    if project["source_type"] == "targets":
+        raise HTTPException(422, "Connect a source-code project before recording a Playwright test.")
+    if project["backend_root"] and not project["frontend_root"]:
+        raise HTTPException(422, "Playwright recording needs a connected frontend or app folder.")
+    with connect_db() as db:
+        active_runs = db.execute("SELECT COUNT(*) AS count FROM runs WHERE project_id=? AND status IN ('queued','running')", (project_id,)).fetchone()["count"]
+    if active_runs:
+        raise HTTPException(409, "Wait for the active test run to finish before starting Playwright Codegen.")
+    try:
+        base_url = validate_e2e_url(payload.base_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web":
+        task_id = queue_runner_task_deferred(project, "playwright-codegen", {"base_url": base_url})
+        return {"task_id": task_id, "status": "queued"}
+    root = selected_codebase_root(project, "frontend") if project["frontend_root"] else Path(project["root"]).resolve()
+    try:
+        return await asyncio.to_thread(start_playwright_codegen, root, base_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/e2e/codegen/{task_id}")
+def get_e2e_codegen_status(project_id: str, task_id: str) -> dict[str, object]:
+    get_project(project_id)
+    with connect_db() as db:
+        task = db.execute("SELECT status,result_json,error,task_type FROM runner_tasks WHERE id=? AND project_id=? AND owner_id=?", (task_id, project_id, CURRENT_USER.get())).fetchone()
+    if not task or task["task_type"] != "playwright-codegen":
+        raise HTTPException(404, "The Playwright recording request was not found.")
+    result = json.loads(task["result_json"] or "{}") if task["status"] == "completed" else None
+    return {"status": task["status"], "result": result, "error": task["error"]}
 
 
 @app.post("/api/projects/{project_id}/generated-tests")
 async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest) -> dict[str, str]:
     project = get_project(project_id)
     unit_test_path = re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.test\.(?:js|jsx|ts|tsx)|Tests/[A-Za-z0-9_.-]+Tests/[A-Za-z0-9_.-]+Tests\.swift", payload.file_path)
-    e2e_test_path = re.fullmatch(r"tests/e2e/[A-Za-z0-9_.-]+\.spec\.ts", payload.file_path)
+    e2e_test_path = re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.spec\.ts", payload.file_path)
     if not (unit_test_path or e2e_test_path):
         raise HTTPException(422, "Generated tests can only be saved in the supported unit or E2E test folders.")
     if any(part in {".", ".."} for part in Path(payload.file_path).parts):
         raise HTTPException(422, "The generated test path cannot contain relative path traversal.")
     is_e2e = bool(e2e_test_path)
     codebase = "frontend" if is_e2e else payload.codebase
+    if is_e2e:
+        e2e_root = selected_codebase_root(project, codebase)
+        if Path(payload.file_path).parent.as_posix() != playwright_test_directory(e2e_root):
+            raise HTTPException(422, "Playwright tests must be saved in the test directory configured for this project.")
     template = selected_unit_test_template(payload.template_id) if payload.template_id and not is_e2e else None
     if unit_test_path and not is_e2e and Path(payload.file_path).suffix.lower() != ".swift":
         root = selected_codebase_root(project, codebase)

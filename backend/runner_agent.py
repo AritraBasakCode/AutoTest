@@ -321,6 +321,8 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
         elif task_type == "read-e2e-context":
             root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
             package_file = root / "package.json"
+            if not package_file.is_file():
+                raise ValueError("The connected frontend folder needs a package.json before AutoTest can generate Playwright tests.")
             package_text = package_file.read_text(encoding="utf-8")[:12000]
             contexts = []
             preferred = {"app", "page", "router", "routes", "navigation", "index"}
@@ -338,7 +340,11 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
                         break
                 if len(contexts) >= 6 or sum(map(len, contexts)) >= 18000:
                     break
-            result = {"package_text": package_text, "context": "".join(contexts), "occupied": [p.name for p in (root / "tests" / "e2e").glob("*.spec.ts")] if (root / "tests" / "e2e").is_dir() else []}
+            output_dir = core.playwright_test_directory(root)
+            result = {"package_text": package_text, "context": "".join(contexts), "output_dir": output_dir, "occupied": [p.name for p in (root / output_dir).glob("*.spec.ts")] if (root / output_dir).is_dir() else []}
+        elif task_type == "playwright-codegen":
+            root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
+            result = core.start_playwright_codegen(root, str(payload.get("base_url", "")))
         elif task_type == "validate-generated-test":
             codebase = str(payload.get("codebase", "single"))
             root = core.selected_codebase_root(project, codebase)
@@ -353,7 +359,8 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
             )
             result = {"validation": validation}
         elif task_type == "write-generated-test":
-            codebase = "frontend" if str(payload.get("file_path", "")).startswith("tests/e2e/") else str(payload.get("codebase", "single"))
+            generated_path = str(payload.get("file_path", ""))
+            codebase = "frontend" if generated_path.endswith(".spec.ts") else str(payload.get("codebase", "single"))
             root = core.selected_codebase_root(project, codebase)
             target = core.project_file(root, str(payload.get("file_path", "")))
             target.parent.mkdir(parents=True, exist_ok=True)
