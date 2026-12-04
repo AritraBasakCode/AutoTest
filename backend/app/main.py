@@ -441,6 +441,131 @@ def inspect_project(root: Path) -> tuple[str, dict[str, str]]:
 
 
 TEST_FILE_PATTERN = re.compile(r"(?:\.test|\.spec)\.(?:[cm]?[jt]sx?)$|Tests\.swift$", re.IGNORECASE)
+UNIT_SOURCE_CONTEXT_LIMIT = 12000
+
+
+def _source_excerpt(text: str, budget: int, focus_terms: set[str]) -> str:
+    """Keep imports and the most relevant top-level declarations in a bounded excerpt."""
+    if len(text) <= budget:
+        return text
+    lines = text.splitlines()
+    declaration = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:(?:public|private|protected|fileprivate|internal|open|abstract|static|async)\s+)*(?:class|function|const|let|var|interface|type|enum|struct|actor|func)\s+([\w$]+)")
+    starts = [index for index, line in enumerate(lines) if declaration.match(line)]
+    import_lines = [line for line in lines if re.match(r"^\s*(?:import\s|export\s+[^=].*\sfrom\s|const\s+\w+\s*=\s*require\s*\()", line)]
+    header = "\n".join(import_lines)
+    sections: list[tuple[int, str, str]] = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        section = "\n".join(lines[start:end]).strip()
+        name_match = declaration.match(lines[start])
+        name = name_match.group(1) if name_match else ""
+        lowered = f"{name} {section}".lower()
+        score = sum(3 for term in focus_terms if term and term in lowered)
+        if name and name[0].isupper():
+            score += 1
+        if re.match(r"^export\b", lines[start]):
+            score += 1
+        sections.append((score, name, section))
+
+    available = max(0, budget - min(len(header), budget // 3) - 160)
+    selected: list[str] = []
+    for score, name, section in sorted(sections, key=lambda item: (item[0], len(item[2]) <= available, -len(item[2])), reverse=True):
+        if score <= 0 and selected:
+            continue
+        if len(section) > available:
+            # Preserve a recognizable declaration and keyword-centered context rather
+            # than blindly cutting the module at an arbitrary character offset.
+            section_lines = section.splitlines()
+            matched = [i for i, line in enumerate(section_lines) if any(term in line.lower() for term in focus_terms)]
+            keep = set(range(min(18, len(section_lines))))
+            for index in matched[:20]:
+                keep.update(range(max(0, index - 2), min(len(section_lines), index + 4)))
+            excerpt_lines = [line for i, line in enumerate(section_lines) if i in keep]
+            section = "\n".join(excerpt_lines)
+            marker = f"// Excerpt of {name}; omitted lines are outside the generation context.\n"
+            if len(section) > max(0, available - len(marker)):
+                section = section[:max(0, available - len(marker))].rsplit("\n", 1)[0]
+            section = marker + section
+        if not section or len(section) > available:
+            continue
+        selected.append(section)
+        available -= len(section) + 2
+        if available < 400:
+            break
+    if not selected:
+        # Some files have unusual formatting or no top-level declarations. Keep
+        # the beginning and focus-centered line windows rather than returning an
+        # empty context for a valid source file.
+        matched = [i for i, line in enumerate(lines) if any(term in line.lower() for term in focus_terms)]
+        keep = set(range(min(24, len(lines))))
+        for index in matched[:24]:
+            keep.update(range(max(0, index - 2), min(len(lines), index + 4)))
+        fallback = "\n".join(line for i, line in enumerate(lines) if i in keep)
+        available = max(0, budget - len(header) - 160)
+        if len(fallback) > available:
+            fallback = fallback[:available].rsplit("\n", 1)[0]
+        selected.append(fallback)
+    body = "\n\n".join(selected)
+    header_budget = max(0, budget - len(body) - 160)
+    header = header[:header_budget]
+    return f"// Source excerpt selected to fit the AI context budget; review the complete source before accepting generated tests.\n{header}\n\n{body}"[:budget]
+
+
+def build_unit_source_context(root: Path, source: Path, template_id: str | None = None) -> dict[str, object]:
+    """Return a cost-bounded source excerpt plus small snippets of local imports."""
+    try:
+        full_text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ValueError(f"Could not read source file: {exc}") from exc
+    focus_terms = set(re.findall(r"[a-z0-9]+", f"{template_id or ''} {source.stem}".lower())) - {"test", "service", "controller", "auth"}
+    focus_terms.update({
+        "login-credentials": {"login", "signin", "authenticate", "credential", "password", "attempt", "lockout", "user"},
+        "otp-lifecycle": {"otp", "one-time", "onetime", "verify", "verification", "expiry", "expire", "code", "resend", "attempt"},
+        "api-access-validation": {"api", "route", "handler", "authorize", "authorization", "validate", "request", "response", "status"},
+        "service-edge-cases": {"service", "error", "invalid", "empty", "missing", "boundary", "throw", "reject"},
+    }.get(template_id or "", set()))
+    source_text = _source_excerpt(full_text, UNIT_SOURCE_CONTEXT_LIMIT, focus_terms)
+    imported: list[tuple[int, str, Path]] = []
+    import_pattern = re.compile(r"(?:from\s*|require\s*\()\s*['\"](\.{1,2}/[^'\"]+)['\"]")
+    extensions = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".swift")
+    for specifier in import_pattern.findall(full_text):
+        base = (source.parent / specifier).resolve()
+        candidates = [base, *(Path(f"{base}{extension}") for extension in extensions), *(base / f"index{extension}" for extension in extensions)]
+        helper = next((candidate for candidate in candidates if candidate.is_file() and candidate.resolve() != source.resolve()), None)
+        if helper is None:
+            continue
+        try:
+            helper.relative_to(root.resolve())
+        except ValueError:
+            continue
+        if TEST_FILE_PATTERN.search(helper.name) or is_unit_test_config_file(helper):
+            continue
+        score = sum(2 for term in focus_terms if term and term in helper.stem.lower())
+        imported.append((score, helper.relative_to(root).as_posix(), helper))
+    helper_parts: list[str] = []
+    helper_budget = 3600
+    seen: set[Path] = set()
+    for _, relative, helper in sorted(imported, key=lambda item: (-item[0], item[1])):
+        resolved = helper.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            contents = helper.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        excerpt = _source_excerpt(contents, min(1400, helper_budget), focus_terms)
+        if len(excerpt) + len(relative) + 20 > helper_budget:
+            continue
+        helper_parts.append(f"--- {relative} (direct local import) ---\n{excerpt}")
+        helper_budget -= len(excerpt) + len(relative) + 20
+        if len(helper_parts) >= 4 or helper_budget < 300:
+            break
+    return {
+        "source_text": source_text,
+        "source_excerpted": len(source_text) < len(full_text),
+        "helper_context": "\n\n".join(helper_parts),
+    }
 
 
 def playwright_test_directory(root: Path) -> str:
@@ -2280,7 +2405,7 @@ async def select_project_from_runner(runner_id: str, payload: RunnerProjectSelec
 
 
 async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object], payload: GenerateTestsRequest) -> dict[str, object]:
-    context = await queue_runner_task(project, "read-unit-context", {"source_file": payload.source_file, "codebase": payload.codebase}, timeout=180)
+    context = await queue_runner_task(project, "read-unit-context", {"source_file": payload.source_file, "codebase": payload.codebase, "template_id": payload.template_id}, timeout=180)
     template = selected_unit_test_template(payload.template_id)
     template_guidance = f"Reusable test template: {template['title']}\nTemplate cases: {template['description']}\nInstructions: {template['instructions']}\nApply only cases supported by the supplied source. If the selected source does not implement the behavior, do not invent an API or test; focus on the relevant subset.\n" if template else ""
     source_text = str(context.get("source_text", ""))
@@ -2293,6 +2418,9 @@ async def generate_unit_test_via_runner(project: sqlite3.Row | dict[str, object]
         raise HTTPException(422, "The runner could not read the selected source file.")
     existing = "".join(f"\n--- {item.get('path', 'test example')} ---\n{str(item.get('content', ''))[:1200]}" for item in examples if isinstance(item, dict))
     config_text = "".join(f"\n--- {item.get('path', 'test config')} ---\n{str(item.get('content', ''))[:1000]}" for item in configs if isinstance(item, dict))
+    helper_text = str(context.get("helper_context", ""))
+    excerpt_note = "The source was large, so AutoTest selected relevant declarations and imports. Treat the excerpt and helper snippets as available evidence; do not infer omitted behavior." if context.get("source_excerpted") else ""
+    template_guidance += f"\n{excerpt_note}\nDirectly imported helper snippets:\n{helper_text or 'None found.'}\n"
     occupied = {str(item) for item in (context.get("occupied_test_files") or [])}
     suffix = Path(relative).suffix.lower()
     if swift_source:
@@ -2423,11 +2551,13 @@ async def generate_unit_tests(project_id: str, payload: GenerateTestsRequest) ->
     if not swift_source and source.suffix.lower() not in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}:
         raise HTTPException(422, "AI unit test generation supports JavaScript/TypeScript and Swift Package sources.")
     try:
-        source_text = source.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise HTTPException(422, f"Could not read source file: {exc}") from exc
-    if len(source_text) > 12000:
-        raise HTTPException(413, "That file is too large for a low-cost draft. Choose a smaller service or function file (12,000 characters or less).")
+        source_context = build_unit_source_context(root, source, payload.template_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    source_text = str(source_context["source_text"])
+    helper_text = str(source_context["helper_context"])
+    excerpt_note = "The source was large, so AutoTest selected relevant declarations and imports. Treat the excerpt and helper snippets as available evidence; do not infer omitted behavior." if source_context["source_excerpted"] else ""
+    template_guidance += f"\n{excerpt_note}\nDirectly imported helper snippets:\n{helper_text or 'None found.'}\n"
     tests_dir = root / "Tests" if swift_source else root / "src" / "tests"
     existing_tests = []
     analysis = analyze_project(root)

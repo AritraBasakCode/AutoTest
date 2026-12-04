@@ -295,9 +295,9 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
             source = core.project_file(root, relative)
             if source.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(source.name) or core.is_unit_test_config_file(source):
                 raise ValueError("Choose an application source file to test. Jest, Babel, Metro, and similar config files are helpers, not unit-test targets.")
-            source_text = source.read_text(encoding="utf-8", errors="ignore")
-            if len(source_text) > 12000:
-                raise ValueError("That file is too large for a low-cost draft (limit 12,000 characters).")
+            template_id = str(payload.get("template_id", "")) or None
+            source_context = core.build_unit_source_context(root, source, template_id)
+            source_text = str(source_context["source_text"])
             swift = source.suffix.lower() == ".swift"
             package_file = root / "package.json"
             package = json.loads(package_file.read_text(encoding="utf-8")) if package_file.is_file() else {}
@@ -317,7 +317,7 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
                         break
             manifest = (root / "Package.swift").read_text(encoding="utf-8", errors="ignore")[:5000] if swift else ""
             occupied = list(analysis["unit_test_files"]) + [item.relative_to(root).as_posix() for item in (tests_dir.rglob("*") if tests_dir.is_dir() else []) if item.is_file()]
-            result = {"codebase": codebase, "source_file": relative, "source_text": source_text, "swift": swift, "package": package, "analysis": analysis, "examples": examples, "configs": configs, "manifest": manifest, "occupied_test_files": occupied}
+            result = {"codebase": codebase, "source_file": relative, "source_text": source_text, "source_excerpted": source_context["source_excerpted"], "helper_context": source_context["helper_context"], "swift": swift, "package": package, "analysis": analysis, "examples": examples, "configs": configs, "manifest": manifest, "occupied_test_files": occupied}
         elif task_type == "read-e2e-context":
             root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
             package_file = root / "package.json"
