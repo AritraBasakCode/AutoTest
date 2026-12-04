@@ -760,7 +760,9 @@ def validate_generated_test_source(root: Path, relative_path: str, content: str,
             name = f" “{invalid_mock_name.group(1)}”" if invalid_mock_name else " a value"
             raise HTTPException(422, f"Generated draft was not saved: its jest.mock factory references{name} from outside the factory. Move that require inside the mock factory, then generate again.")
         summary = summarize_transform_failure(framework, raw_detail)
-        raise HTTPException(422, f"Generated test did not pass this project's {framework} transform check, so it was not saved. {summary}")
+        detail_hint = _transform_error_hint(raw_detail)
+        suffix = f" Transformer detail: {detail_hint}" if detail_hint else ""
+        raise HTTPException(422, f"Generated test did not pass this project's {framework} transform check, so it was not saved. {summary}{suffix}")
     if framework == "Jest":
         message = "Passed this project's Jest/Babel transform, including syntax and jest.mock hoisting checks. The test itself has not been executed; run the unit-test command to verify imports and behavior."
         validator = "Jest project transformer"
@@ -811,12 +813,35 @@ def summarize_transform_failure(framework: str, detail: str) -> str:
         return f"The draft has a {framework} syntax error: {issue[:240]}. Regenerate it or fix the draft, then try again."
     if re.search(r"TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail):
         return f"The draft contains JavaScript, TypeScript, or JSX syntax that the project's {framework} parser could not read. AutoTest will try one repair; if that fails, regenerate the draft."
+    if re.search(r"Cannot use import statement outside a module|Cannot use (?:import|export) statement", detail, re.IGNORECASE):
+        return f"The {framework} transform rejected the draft's module syntax. AutoTest will try one repair; if it still fails, check the parser detail below and the project's Babel/Jest module settings."
+    hint = _transform_error_hint(detail)
+    if hint:
+        if re.search(r"Cannot find (?:module|package)|preset .* not found|failed to load.*config|configuration error", detail, re.IGNORECASE):
+            return f"The project's {framework} transform setup appears incomplete or misconfigured: {hint}"
+        return f"The project's {framework} transformer reported: {hint}"
     return f"The project's {framework} transformer rejected the draft. Check the generated test syntax and the project's test configuration, then retry."
+
+
+def _transform_error_hint(detail: str) -> str:
+    """Extract a short actionable error line while omitting the transformer stack trace."""
+    for line in detail.splitlines():
+        candidate = re.sub(r"^\s*(?:●\s*)?", "", line).strip()
+        if not candidate:
+            continue
+        if re.search(r"(?:SyntaxError|TypeError|ReferenceError|ConfigError|ConfigurationError|Error):", candidate):
+            candidate = re.sub(r"^.*?(?:SyntaxError|TypeError|ReferenceError|ConfigError|ConfigurationError|Error):\s*", "", candidate)
+            return candidate[:260]
+        if re.search(r"Cannot use import statement|Cannot find (?:module|package)|Unexpected token|Missing semicolon|Unterminated|preset .* not found|failed to load.*config", candidate, re.IGNORECASE):
+            return candidate[:260]
+    return ""
 
 
 def is_repairable_transform_error(error: HTTPException) -> bool:
     detail = str(error.detail)
-    return bool(re.search(r"syntax error|Unexpected token|Missing semicolon|Unterminated|module factory of .*jest\.mock|jest\.mock factory references|Invalid variable access|TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail, re.IGNORECASE))
+    if re.search(r"Cannot find (?:module|package)|preset .* not found|failed to load.*config|configuration error|Jest did not resolve a project configuration", detail, re.IGNORECASE):
+        return False
+    return bool(re.search(r"syntax error|SyntaxError:|Unexpected token|Missing semicolon|Unterminated|Cannot use import statement outside a module|Cannot use (?:import|export) statement|module factory of .*jest\.mock|jest\.mock factory references|Invalid variable access|TypeScriptParserMixin\.|BabelParserMixin\.|@babel[\\/]parser", detail, re.IGNORECASE))
 
 
 async def validate_unit_draft_with_repair(
@@ -833,6 +858,8 @@ async def validate_unit_draft_with_repair(
     repair_prompt = f'''Repair this generated {framework} unit test so it passes the project's syntax/transform check. Make the smallest necessary correction; preserve its intent and assertions. For Jest, every jest.mock factory must only use variables declared inside that factory. Return only a JSON object with a string "content" containing the complete corrected test source. Do not include markdown or claim the test was run.
 Transform error:
 {summarize_transform_failure(framework, first_detail)}
+Raw parser detail (use it only to fix the draft syntax; do not change project files):
+{first_detail[-1800:]}
 Failed draft:
 {content}'''
     repaired_result = parse_model_json(await asyncio.to_thread(unit_json, repair_prompt, 1800))
