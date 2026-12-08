@@ -123,11 +123,6 @@
 .run-source-files { border-color: #dce5f4; }
 :root[data-theme="dark"] .run-source-files { border-color: #3d4c66; }
 .run-test-intent li { display: flex; align-items: baseline; gap: 9px; }
-.test-case-status { flex: 0 0 auto; font-size: 11px; font-weight: 650; }
-.test-case-status.passed { color: #26834d; }
-.test-case-status.failed { color: #c43f39; }
-:root[data-theme="dark"] .test-case-status.passed { color: #82d69c; }
-:root[data-theme="dark"] .test-case-status.failed { color: #f09a94; }
 
 @media(max-width:760px) {
   .app-shell { font-size: 14px; }
