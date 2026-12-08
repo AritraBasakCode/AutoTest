@@ -90,3 +90,39 @@
   .connection-label { font-size: 0; }
   .toast { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); }
 }
+
+/* Larger type for everyday use in the desktop workspace. */
+.app-shell { font-size: 15px; }
+.side-label { font-size: 11px; }
+.workspace-text b, .profile b { font-size: 14px; }
+.workspace-text small, .profile small { font-size: 12px; }
+.nav-item, .project-picker-trigger { font-size: 14px; }
+.nav-item em, .nav-item small, .project-picker-option-copy small { font-size: 12px; }
+.breadcrumbs, .connection-label, .page-heading p, .section-heading p { font-size: 14px; }
+.eyebrow, .project-name { font-size: 12px; }
+.project-path, .branch-pill, .runtime-info, .metric-bottom, .test-card-bottom, .test-card-bottom button, .run-title small, .type-label, .status, .time-label { font-size: 12px; }
+.metric-top, .analysis-content>p, .analysis-detections, .analysis-warning, .analysis-content>small { font-size: 13px; }
+.section-heading h2 { font-size: 18px; }
+.test-card h3 { font-size: 16px; }
+.test-card p { font-size: 14px; }
+.test-card-bottom, .footer { line-height: 1.5; }
+.run-title b { font-size: 14px; }
+.run-output pre { font-size: 12px; }
+.output-bar { font-size: 12px; }
+.output-bar b { font-size: 12px; }
+.output-bar button, .ai-explain, .repair-unit-test { font-size: 12px !important; }
+.run-error { font-size: 14px; }
+.run-test-files { margin: 9px 0; padding: 9px 11px; border: 1px solid #e7e7ec; border-radius: 7px; background: #fff; color: #55555d; font-size: 13px; }
+.run-test-files summary { cursor: pointer; font-weight: 600; }
+.run-test-files ul { max-height: 180px; overflow: auto; margin: 7px 0 0; padding-left: 19px; }
+.run-test-files li { margin: 4px 0; }
+.run-test-files code { overflow-wrap: anywhere; font: 12px Consolas,monospace; }
+.run-test-files p { margin: 7px 0 0; color: #77777f; }
+:root[data-theme="dark"] .run-test-files { background: #242428; border-color: #3f3f46; color: #e6e6eb; }
+:root[data-theme="dark"] .run-test-files p { color: #a5a5ad; }
+
+@media(max-width:760px) {
+  .app-shell { font-size: 14px; }
+  .breadcrumbs, .connection-label, .page-heading p, .section-heading p { font-size: 13px; }
+  .run-test-files { font-size: 12px; }
+}

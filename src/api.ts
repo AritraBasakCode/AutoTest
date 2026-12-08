@@ -30,6 +30,7 @@ export type Run = {
   exit_code: number | null
   output: string
   error: string | null
+  test_files?: string[]
 }
 
 export type Health = {

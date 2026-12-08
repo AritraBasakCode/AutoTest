@@ -1801,7 +1801,12 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
 
 
 def serialize_run(row: sqlite3.Row) -> dict[str, object]:
-    return {key: row[key] for key in ("id", "project_id", "kind", "status", "command", "started_at", "finished_at", "exit_code", "output", "error")}
+    result = {key: row[key] for key in ("id", "project_id", "kind", "status", "command", "started_at", "finished_at", "exit_code", "output", "error")}
+    try:
+        result["test_files"] = json.loads(row["test_files_json"] or "[]")
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+        result["test_files"] = []
+    return result
 
 
 def terminate_process_tree(process: subprocess.Popen[str]) -> None:
@@ -3082,12 +3087,21 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
                 raise HTTPException(422, f"Choose {suite} files from the detected list for the selected codebase. Refresh project analysis if files changed.")
         selection_note = f" · {len(payload.test_files)} selected {payload.kind} file(s)" if payload.kind in ("unit", "e2e") and payload.test_files else ""
         label = f"Local runner · {payload.kind} ({payload.codebase}){selection_note}"
+        run_root = None
     else:
         command, label, run_root = run_command(project, payload.kind, payload.confirm_security_scope, payload.codebase, test_files=payload.test_files)
+    run_test_files = list(payload.test_files)
+    if payload.kind in ("unit", "e2e") and not run_test_files:
+        if hosted:
+            stored_analysis = json.loads(project["analysis_json"] or "{}")
+            selected_analysis = (stored_analysis.get("codebases") or {}).get(payload.codebase, stored_analysis)
+        else:
+            selected_analysis = analyze_project(run_root) if run_root else {}
+        run_test_files = list(selected_analysis.get("unit_test_files" if payload.kind == "unit" else "e2e_test_files", []))
     run_id = str(uuid.uuid4())
     with connect_db() as db:
         try:
-            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase,test_files_json) VALUES(?,?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase, json.dumps(payload.test_files if payload.kind in ("unit", "e2e") else [])))
+            db.execute("INSERT INTO runs(id,project_id,kind,status,command,started_at,codebase,test_files_json) VALUES(?,?,?,?,?,?,?,?)", (run_id, project_id, payload.kind, "queued", label, now(), payload.codebase, json.dumps(run_test_files if payload.kind in ("unit", "e2e") else [])))
         except Exception as exc:
             if isinstance(exc, sqlite3.IntegrityError) or exc.__class__.__name__ == "UniqueViolation":
                 raise HTTPException(409, "A run is already active for this project.") from exc
