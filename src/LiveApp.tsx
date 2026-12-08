@@ -1038,7 +1038,7 @@ function unitTestFilesForRun(run: Run): string[] {
 
 function unitSourceFilesForRun(run: Run, analysis: ProjectAnalysis | null): { files: string[]; fromCoverage: boolean } {
   const output = `${run.error ?? ''}\n${run.output ?? ''}`.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
-  const covered = [...new Set([...output.matchAll(/^\s*([^\s|]+\.(?:[cm]?[jt]sx?|swift))\s*\|\s*\d/im)].map((match) => match[1].trim()))]
+  const covered = [...new Set([...output.matchAll(/^\s*([^\s|]+\.(?:[cm]?[jt]sx?|swift))\s*\|\s*\d/gim)].map((match) => match[1].trim()))]
   if (covered.length) return { files: covered, fromCoverage: true }
   const codebase = analysis?.codebases?.[run.codebase as 'frontend' | 'backend' | 'single'] ?? analysis
   const sources = codebase?.source_files ?? []
