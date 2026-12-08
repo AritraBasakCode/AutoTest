@@ -531,11 +531,17 @@ function App() {
   }
 
   const explainRun = async (run: Run) => {
+    if (!openRouterConfigured) {
+      setNotice('AI explanations are not set up yet. Ask the workspace owner to configure OpenRouter in the server environment.', 'info')
+      return
+    }
     setAiBusyRun(run.id)
     try {
-      const result = await api.explain({ command: run.command, output: run.output || run.error || 'No output captured.', status: run.status })
+      const rawOutput = run.output || run.error || 'No output was captured for this run.'
+      const output = rawOutput.length > 14000 ? `[Earlier output omitted; showing the last 14,000 characters.]\n${rawOutput.slice(-14000)}` : rawOutput
+      const result = await api.explain({ command: run.command, output, status: run.status })
       const explanation = explanationText(result.explanation)
-      if (!explanation) throw new Error('The AI returned an empty explanation. Please try again.')
+      if (!explanation) throw new Error('The AI service returned no explanation. Try again in a moment.')
       setAiAnswer((current) => ({ ...current, [run.id]: explanation }))
     } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setAiBusyRun('') }
@@ -695,7 +701,12 @@ function App() {
           <section className="runs-section"><div className="section-heading runs-heading"><div><h2>{activeNav === 'Test runs' ? 'Test run history' : 'Recent activity'}</h2><p>Live status, exit codes, and captured runner output.</p></div><div className="run-actions"><button className="secondary-button" disabled={!runs.length || reportBusy} onClick={exportRunReport}>{reportBusy ? <LoadingIndicator label="Preparing PDF…" compact/> : window.autotest ? 'Export PDF report' : 'Download PDF report'}</button><button className="icon-button more-runs" onClick={() => loadRuns()} aria-label="Refresh runs"><MoreHorizontal size={19}/></button></div></div>
             <div className="run-filters">{(['all', 'unit', 'e2e', 'security'] as const).map((kind) => <button key={kind} className={activeKind === kind ? 'filter-active' : ''} onClick={() => setActiveKind(kind)}>{kind === 'all' ? 'All runs' : kind === 'e2e' ? 'E2E' : kind === 'security' ? 'Security' : 'Unit'}</button>)}</div>
             <div className="run-table"><div className="table-head"><span>RUN</span><span>TYPE</span><span>STATUS</span><span>STARTED</span><span/></div>
-              {visibleRuns.length ? visibleRuns.map((run) => <div className="run-row-wrap" key={run.id}><div className="run-row"><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="row-arrow" onClick={() => setExpandedRun(expandedRun === run.id ? '' : run.id)} aria-label="Show run output"><ArrowUpRight size={16}/></button></div>{expandedRun === run.id && <div className="run-output"><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{run.status === 'failed' && <FailureDetails run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? <LoadingIndicator label="Waiting for process output…" compact/> : 'No output was captured.')}</pre>{typeof aiAnswer[run.id] === 'string' && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
+              {visibleRuns.length ? visibleRuns.map((run) => {
+                const isExpanded = expandedRun === run.id
+                const outputId = `run-output-${run.id}`
+                const toggleRun = () => setExpandedRun((current) => current === run.id ? '' : run.id)
+                return <div className="run-row-wrap" key={run.id}><div className="run-row" role="button" tabIndex={0} aria-expanded={isExpanded} aria-controls={outputId} onClick={toggleRun} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRun() } }}><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span className="row-arrow" aria-hidden="true"><ArrowUpRight size={16}/></span></div>{isExpanded && <div className="run-output" id={outputId}><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} title={openRouterConfigured ? 'Ask Nemotron to explain this failed run' : 'Ask the workspace owner to configure OpenRouter first'} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{(run.status === 'failed' || run.status === 'passed') && <RunSummary run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? <LoadingIndicator label="Waiting for process output…" compact/> : 'No output was captured.')}</pre>{typeof aiAnswer[run.id] === 'string' && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>
+              }) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
             </div>
           </section>
         </> : <div className="welcome-card"><div className="welcome-icon"><FolderGit2 size={24}/></div><h2>Create a project</h2><p>Browse to a local folder or clone a public GitHub repository. The selected project is run locally by AutoTest AI.</p><button className="primary-button" onClick={() => setProjectDialog(true)}><Plus size={15}/> Connect project</button><small>Current support: package.json projects, Swift Packages, and Xcode source analysis.</small></div>}
@@ -860,10 +871,64 @@ function failureFindings(run: Run): { title: string; location?: string }[] {
   return findings.slice(0, 12)
 }
 
-function FailureDetails({ run }: { run: Run }) {
+type TestSummary = { passed: number | null; failed: number | null; total: number | null; passedNames: string[]; failedNames: string[] }
+
+function testSummary(run: Run): TestSummary {
+  const text = `${run.error ?? ''}\n${run.output ?? ''}`.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+  const summary: TestSummary = { passed: null, failed: null, total: null, passedNames: [], failedNames: [] }
+  const jest = text.match(/^\s*Tests:\s*(.+)$/im)
+  const vitest = text.match(/^\s*Tests\s+(.+?)\s*\((\d+)\)\s*$/im)
+  const playwright = text.match(/^\s*(\d+) failed\s*\n(?:[\s\S]*?\n)?\s*(\d+) passed(?:\s*\((\d+)\s*\))?/im)
+  if (jest) {
+    summary.failed = Number(jest[1].match(/(\d+) failed/i)?.[1] ?? 0)
+    summary.passed = Number(jest[1].match(/(\d+) passed/i)?.[1] ?? 0)
+    const total = jest[1].match(/(\d+) total/i)?.[1]
+    summary.total = total ? Number(total) : summary.failed + summary.passed
+  } else if (vitest) {
+    summary.failed = Number(vitest[1].match(/(\d+) failed/)?.[1] ?? 0)
+    summary.passed = Number(vitest[1].match(/(\d+) passed/)?.[1] ?? 0)
+    summary.total = Number(vitest[2])
+  } else if (playwright) {
+    summary.failed = Number(playwright[1])
+    summary.passed = Number(playwright[2])
+    summary.total = playwright[3] ? Number(playwright[3]) : summary.failed + summary.passed
+  } else {
+    const passedFirst = text.match(/\b(\d+)\s+passed\b[\s\S]{0,120}?\b(\d+)\s+failed\b/i)
+    const failedFirst = text.match(/\b(\d+)\s+failed\b[\s\S]{0,120}?\b(\d+)\s+passed\b/i)
+    const aggregate = passedFirst ?? failedFirst
+    if (aggregate) {
+      summary.passed = Number(passedFirst ? aggregate[1] : aggregate[2])
+      summary.failed = Number(passedFirst ? aggregate[2] : aggregate[1])
+      summary.total = summary.passed + summary.failed
+    }
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    const pass = trimmed.match(/^(?:✓|✔|√)\s+(.+?)(?:\s+\(\d+\s*ms\))?$/)
+    const fail = trimmed.match(/^(?:✕|×|✗|✘)\s+(.+?)(?:\s+\(\d+\s*ms\))?$/)
+    if (pass?.[1]) summary.passedNames.push(pass[1].trim())
+    if (fail?.[1]) summary.failedNames.push(fail[1].trim())
+  }
+  summary.passedNames = [...new Set(summary.passedNames)].slice(0, 8)
+  summary.failedNames = [...new Set(summary.failedNames)].slice(0, 8)
+  if (summary.total === null && summary.passed !== null && summary.failed !== null) summary.total = summary.passed + summary.failed
+  return summary
+}
+
+function RunSummary({ run }: { run: Run }) {
   const findings = failureFindings(run)
-  if (!findings.length) return null
-  return <div className="failure-details"><b>What went wrong</b><ul>{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>Where: {finding.location}</code>}</li>)}</ul></div>
+  const tests = testSummary(run)
+  const isFailed = run.status === 'failed'
+  const knownPassed = tests.passed ?? (isFailed ? null : tests.total)
+  return <div className={`failure-details ${isFailed ? 'run-summary-failed' : 'run-summary-passed'}`}>
+    <b>{isFailed ? 'What needs attention' : 'What passed'}</b>
+    <p>{isFailed
+    ? tests.failed !== null ? `${tests.failed} ${tests.failed === 1 ? 'test needs attention' : 'tests need attention'}${knownPassed !== null ? ` · ${knownPassed} ${knownPassed === 1 ? 'test passed' : 'tests passed'}` : ''}${tests.total !== null ? ` · ${tests.total} total` : ''}.` : 'This run did not complete successfully.'
+      : tests.total !== null ? `All ${tests.total} ${tests.total === 1 ? 'test' : 'tests'} passed.` : 'The test run completed successfully.'}</p>
+    {knownPassed === null && isFailed && <p>The runner did not include a passing-test count in the captured output.</p>}
+    {tests.passedNames.length > 0 && <div><span>Passed tests</span><ul>{tests.passedNames.map((name, index) => <li key={`passed-${index}`}>{name}</li>)}</ul></div>}
+    {isFailed && (findings.length > 0 || tests.failedNames.length > 0) && <div><span>Check these items</span><ul>{tests.failedNames.map((name, index) => <li key={`failed-${index}`}>Test did not pass: {name}</li>)}{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>File: {finding.location}</code>}</li>)}</ul></div>}
+  </div>
 }
 
 function escapeHtml(value: string): string {

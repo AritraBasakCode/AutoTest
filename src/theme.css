@@ -103,6 +103,7 @@
 :root[data-theme="dark"] .analysis-warning { color: #e1ad70; }
 :root[data-theme="dark"] .failure-details { background: #2b1e1f; border-color: #563335; color: #f0b5b1; }
 :root[data-theme="dark"] .failure-details code { color: #d5b5b4; }
+:root[data-theme="dark"] .failure-details.run-summary-passed { background: #1d2b23; border-color: #345742; color: #a9dbbb; }
 :root[data-theme="dark"] .ai-answer { background: #26222f; border-color: #453d55; }
 :root[data-theme="dark"] .ai-answer p { color: #d0cbd9; }
 :root[data-theme="dark"] .ai-explain { background: #2b2638; border-color: #49405f; color: #c9baf8; }
