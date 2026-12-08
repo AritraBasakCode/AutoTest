@@ -65,7 +65,7 @@ function App() {
   const [pairingBusy, setPairingBusy] = useState(false)
   const pairingRequestInFlight = useRef(false)
   const pairingAutoAttempted = useRef(false)
-  const [projectSelecting, setProjectSelecting] = useState<'' | 'single' | 'split'>('')
+  const [projectSelecting, setProjectSelecting] = useState<{ runnerId: string; mode: 'single' | 'split' } | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [runs, setRuns] = useState<Run[]>([])
@@ -558,7 +558,7 @@ function App() {
   }, [projectDialog, webSession, pairingBusy, pairingCode, pairingExpiry])
 
   const addProjectFromRunner = async (runnerId: string, mode: 'single' | 'split') => {
-    setProjectSelecting(mode)
+    setProjectSelecting({ runnerId, mode })
     try {
       const result = await api.selectRunnerProject(runnerId, mode)
       if (result.cancelled || !result.project) { setNotice('Folder selection cancelled; no project was added.', 'info'); return }
@@ -568,7 +568,7 @@ function App() {
       setProjectDialog(false)
       setNotice(`Connected ${added.name}`, 'success')
     } catch (error) { setNotice((error as Error).message, 'error') }
-    finally { setProjectSelecting('') }
+    finally { setProjectSelecting(null) }
   }
 
   const revokeRunner = async (runnerId: string) => {
@@ -739,7 +739,7 @@ function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSes
   return <main className="workspace-auth-screen"><form className="workspace-auth-card" onSubmit={submit}><div className="brand-mark"><Command size={16}/></div><div className="modal-kicker">AUTOTEST AI WORKSPACE</div><h1>{passwordSetup ? 'Set your password' : authMode === 'signup' ? 'Create your account' : 'Sign in'}</h1><p>{passwordSetup ? 'Choose a password to activate your invited workspace account.' : authMode === 'signup' ? 'Create an account with your email. If email confirmation is enabled, we’ll send you a link before you can sign in.' : 'Sign in to access your team’s projects and test history.'}</p>{!passwordSetup && <><label htmlFor="workspace-email">Email</label><input id="workspace-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)}/></>}<label htmlFor="workspace-password">{passwordSetup || authMode === 'signup' ? 'New password' : 'Password'}</label><div className="workspace-password-field"><input id="workspace-password" type={showPassword ? 'text' : 'password'} autoComplete={passwordSetup || authMode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)}/><button type="button" className="workspace-password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div>{message && <div className="workspace-auth-message">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? <LoadingIndicator label="Please wait…" compact/> : passwordSetup ? 'Set password and continue' : authMode === 'signup' ? 'Create account' : 'Sign in'}</button>{!passwordSetup && <button type="button" className="text-button" onClick={() => { setAuthMode((mode) => mode === 'signup' ? 'signin' : 'signup'); setMessage('') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>}{passwordSetup && <button type="button" className="text-button" onClick={() => { setPasswordSetup(false); setPassword(''); setMessage('') }}>Back to sign in</button>}</form></main>
 }
 
-function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, revokingRunnerId, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: '' | 'single' | 'split'; revokingRunnerId: string; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {
+function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, revokingRunnerId, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: { runnerId: string; mode: 'single' | 'split' } | null; revokingRunnerId: string; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {
   const connected = runners.filter((runner) => !runner.revoked_at)
   const isOnline = (runner: Runner) => Boolean(runner.last_seen_at && Date.now() - Date.parse(runner.last_seen_at) < 30_000)
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -760,7 +760,7 @@ function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectS
       </div>}
       <div className="runner-installer-note">Need the desktop app? <a href="https://github.com/AritraBasakCode/AutoTest/releases/latest" target="_blank" rel="noreferrer">Download AutoTest AI for your computer</a>. Install it once, then return here.</div>
       <div className="modal-note">The runner needs Node.js for JavaScript tests. Security scans also need Strix and Docker on the runner device. Native Xcode tests require a Mac with Xcode.</div>
-      <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = isOnline(runner); return <div className="runner-row runner-project-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small><div className="runner-project-actions"><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'single')}>{projectSelecting === 'single' ? <LoadingIndicator label="Choose one project folder…" compact/> : 'Choose one project folder'}</button><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'split')}>{projectSelecting === 'split' ? <LoadingIndicator label="Choose frontend + backend…" compact/> : 'Choose frontend + backend'}</button></div></div><button type="button" className="secondary-button" disabled={revokingRunnerId === runner.id} onClick={() => onRevoke(runner.id)}>{revokingRunnerId === runner.id ? <LoadingIndicator label="Revoking…" compact/> : "Revoke"}</button></div> }) : <small>No runners paired yet.</small>}</section>
+      <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = isOnline(runner); const selectingThisRunner = projectSelecting?.runnerId === runner.id; return <div className="runner-row runner-project-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small><div className="runner-project-actions"><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'single')}>{selectingThisRunner && projectSelecting?.mode === 'single' ? <LoadingIndicator label="Choose one project folder…" compact/> : 'Choose one project folder'}</button><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'split')}>{selectingThisRunner && projectSelecting?.mode === 'split' ? <LoadingIndicator label="Choose frontend + backend…" compact/> : 'Choose frontend + backend'}</button></div></div><button type="button" className="secondary-button" disabled={revokingRunnerId === runner.id} onClick={() => onRevoke(runner.id)}>{revokingRunnerId === runner.id ? <LoadingIndicator label="Revoking…" compact/> : "Revoke"}</button></div> }) : <small>No runners paired yet.</small>}</section>
       <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
     </div>
   </div>
