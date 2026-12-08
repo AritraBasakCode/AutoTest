@@ -120,6 +120,8 @@
 .run-test-files p { margin: 7px 0 0; color: #77777f; }
 :root[data-theme="dark"] .run-test-files { background: #242428; border-color: #3f3f46; color: #e6e6eb; }
 :root[data-theme="dark"] .run-test-files p { color: #a5a5ad; }
+.run-source-files { border-color: #dce5f4; }
+:root[data-theme="dark"] .run-source-files { border-color: #3d4c66; }
 
 @media(max-width:760px) {
   .app-shell { font-size: 14px; }

@@ -30,6 +30,7 @@ export type Run = {
   exit_code: number | null
   output: string
   error: string | null
+  codebase?: 'frontend' | 'backend' | 'single'
   test_files?: string[]
 }
 

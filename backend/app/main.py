@@ -1801,7 +1801,7 @@ def run_command(project: sqlite3.Row | dict[str, object], kind: str, confirm_sec
 
 
 def serialize_run(row: sqlite3.Row) -> dict[str, object]:
-    result = {key: row[key] for key in ("id", "project_id", "kind", "status", "command", "started_at", "finished_at", "exit_code", "output", "error")}
+    result = {key: row[key] for key in ("id", "project_id", "kind", "status", "command", "started_at", "finished_at", "exit_code", "output", "error", "codebase")}
     try:
         result["test_files"] = json.loads(row["test_files_json"] or "[]")
     except (KeyError, IndexError, TypeError, json.JSONDecodeError):
