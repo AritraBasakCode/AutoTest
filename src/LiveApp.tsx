@@ -6,7 +6,7 @@ import {
   Eye, EyeOff, Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Pencil, Play, Plus, X,
   Settings2, Shield, Sparkles, TerminalSquare, Zap,
 } from 'lucide-react'
-import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type Run, type Runner, type TestTemplate } from './api'
+import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type RepairedUnitTest, type Run, type Runner, type TestTemplate } from './api'
 import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn, signOut, signUp, supabaseAuthEnabled, supabaseAuthRequired, type WebSession } from './auth'
 import './loading.css'
 
@@ -14,6 +14,7 @@ type KindFilter = 'all' | Run['kind']
 type Theme = 'light' | 'dark'
 type NoticeTone = 'success' | 'error' | 'info'
 type Notice = { message: string; tone: NoticeTone }
+type RepairDraft = RepairedUnitTest & { runId: string; projectId: string }
 const UNIT_TEST_CONFIG_PREFIXES = ['jest.config.', 'babel.config.', 'metro.config.', 'react-native.config.', 'vitest.config.', 'vite.config.', 'webpack.config.', 'rollup.config.', 'eslint.config.', 'prettier.config.', 'postcss.config.', 'tailwind.config.', '.eslintrc.', '.prettierrc.', '.babelrc.', '.swcrc.']
 
 function isUnitTestConfigPath(path: string): boolean {
@@ -106,6 +107,9 @@ function App() {
   const [revokingRunnerId, setRevokingRunnerId] = useState('')
   const [aiAnswer, setAiAnswer] = useState<Record<string, string>>({})
   const [aiBusyRun, setAiBusyRun] = useState('')
+  const [repairDraft, setRepairDraft] = useState<RepairDraft | null>(null)
+  const [repairingRunId, setRepairingRunId] = useState('')
+  const [savingRepair, setSavingRepair] = useState(false)
   const [projectPath, setProjectPath] = useState('')
   const [localFrontendUrl, setLocalFrontendUrl] = useState('')
   const [localBackendUrl, setLocalBackendUrl] = useState('')
@@ -569,6 +573,34 @@ function App() {
     finally { setAiBusyRun('') }
   }
 
+  const repairFailedTest = async (run: Run, target: { filePath: string; codebase: 'frontend' | 'backend' | 'single' }) => {
+    if (!project || !aiConfigs.unit.configured) {
+      setNotice('Set up the unit-test AI provider in App settings before repairing a test file.', 'info')
+      return
+    }
+    setRepairingRunId(run.id)
+    setRepairDraft(null)
+    try {
+      const output = `${run.error ?? ''}\n${run.output ?? ''}`.slice(-14000)
+      const draft = await api.repairUnitTest(project.id, target.filePath, target.codebase, output)
+      setRepairDraft({ ...draft, runId: run.id, projectId: project.id })
+      setNotice(`Review the suggested changes to ${draft.file_path}. No project file has been changed yet.`, 'info')
+    } catch (error) { setNotice((error as Error).message, 'error') }
+    finally { setRepairingRunId('') }
+  }
+
+  const applyRepair = async () => {
+    if (!repairDraft || project?.id !== repairDraft.projectId) return
+    setSavingRepair(true)
+    try {
+      await api.saveRepairedUnitTest(repairDraft.projectId, repairDraft.file_path, repairDraft.content, repairDraft.codebase ?? 'single', repairDraft.original_sha256)
+      setNotice(`Updated ${repairDraft.file_path}. Only this test file was changed; run the unit tests again to verify it.`, 'success')
+      setRepairDraft(null)
+      setAnalysis(await api.analyzeProject(repairDraft.projectId))
+    } catch (error) { setNotice((error as Error).message, 'error') }
+    finally { setSavingRepair(false) }
+  }
+
   const openSettings = async () => {
     setSettingsDialog(true)
     setSettingsBusy(true)
@@ -742,8 +774,9 @@ function App() {
               {visibleRuns.length ? visibleRuns.map((run) => {
                 const isExpanded = expandedRun === run.id
                 const outputId = `run-output-${run.id}`
+                const repairTarget = failedUnitTestTarget(run, project, analysis)
                 const toggleRun = () => setExpandedRun((current) => current === run.id ? '' : run.id)
-                return <div className="run-row-wrap" key={run.id}><div className="run-row" role="button" tabIndex={0} aria-expanded={isExpanded} aria-controls={outputId} onClick={toggleRun} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRun() } }}><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span className="row-arrow" aria-hidden="true"><ArrowUpRight size={16}/></span></div>{isExpanded && <div className="run-output" id={outputId}><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} title={openRouterConfigured ? 'Ask Nemotron to explain this failed run' : 'Ask the workspace owner to configure OpenRouter first'} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{(run.status === 'failed' || run.status === 'passed') && <RunSummary run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? <LoadingIndicator label="Waiting for process output…" compact/> : 'No output was captured.')}</pre>{typeof aiAnswer[run.id] === 'string' && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>
+                return <div className="run-row-wrap" key={run.id}><div className="run-row" role="button" tabIndex={0} aria-expanded={isExpanded} aria-controls={outputId} onClick={toggleRun} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRun() } }}><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span className="row-arrow" aria-hidden="true"><ArrowUpRight size={16}/></span></div>{isExpanded && <div className="run-output" id={outputId}><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} title={openRouterConfigured ? 'Ask Nemotron to explain this failed run' : 'Ask the workspace owner to configure OpenRouter first'} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}{repairTarget && <button className="repair-unit-test" disabled={Boolean(repairingRunId) || !aiConfigs.unit.configured} title={`AI will update only ${repairTarget.filePath}`} onClick={() => void repairFailedTest(run, repairTarget)}><Sparkles size={12}/>{repairingRunId === run.id ? <LoadingIndicator label="Preparing test-only fix…" compact/> : 'Fix test file with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{(run.status === 'failed' || run.status === 'passed') && <RunSummary run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? <LoadingIndicator label="Waiting for process output…" compact/> : 'No output was captured.')}</pre>{typeof aiAnswer[run.id] === 'string' && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}{repairDraft?.runId === run.id && <div className="repair-test-preview"><div><b>Suggested test-file change</b><span>{repairDraft.file_path}</span></div><p>Only this test file will be updated. App code, setup files, and dependencies will stay untouched.</p>{repairDraft.validation && <small>{repairDraft.validation.message}</small>}<pre>{repairDraft.content}</pre><div className="repair-test-actions"><button type="button" className="secondary-button" disabled={savingRepair} onClick={() => setRepairDraft(null)}>Discard</button><button type="button" className="primary-button" disabled={savingRepair} onClick={() => void applyRepair()}>{savingRepair ? <LoadingIndicator label="Updating test file…" compact/> : 'Apply test-only fix'}</button></div></div>}</div>}</div>
               }) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
             </div>
           </section>
@@ -856,14 +889,19 @@ function failureFindings(run: Run): { title: string; location?: string }[] {
     if (!seen.has(key)) { seen.add(key); findings.push({ title, location }) }
   }
   const failedSuite = text.match(/^\s*FAIL\s+(.+?\.(?:test|spec)\.[jt]sx?)\b/im)?.[1]?.trim()
+  const safeAreaIssue = /No safe area value available|useSafeAreaInsets\(\).*SafeAreaProvider|SafeAreaProvider.*useSafeAreaInsets/i.test(text)
   const failedTests = [...text.matchAll(/^\s*●\s+(?!Test suite failed to run)(.+?)\s*$/gm)]
-  for (const match of failedTests) {
-    const testName = match[1].replace(/\s+›\s+/g, ' › ').trim()
-    if (testName) add(`This test did not pass: ${testName}`, failedSuite)
+  if (safeAreaIssue) {
+    add('This screen needs padding information for the phone edges, but the test does not provide it. Add a safe-area wrapper or a small mock in this test file.', failedSuite)
+  } else {
+    for (const match of failedTests) {
+      const testName = match[1].replace(/\s+›\s+/g, ' › ').trim()
+      if (testName) add(`This test did not pass: ${testName}`, failedSuite)
+    }
   }
   // Vitest reports a failing test with a `❯` marker. Keep the test name and
   // its file together so users can identify the failing part at a glance.
-  if (!failedTests.length) {
+  if (!failedTests.length && !safeAreaIssue) {
     const vitestFailure = text.match(/^\s*❯\s+(.+?\.(?:test|spec)\.[jt]sx?)\s*>\s*(.+?)\s*$/m)
     if (vitestFailure) add(`This test did not pass: ${vitestFailure[2].replace(/\s*>\s*/g, ' › ').trim()}`, vitestFailure[1].trim())
   }
@@ -947,10 +985,33 @@ function testSummary(run: Run): TestSummary {
     if (pass?.[1]) summary.passedNames.push(pass[1].trim())
     if (fail?.[1]) summary.failedNames.push(fail[1].trim())
   }
-  summary.passedNames = [...new Set(summary.passedNames)].slice(0, 8)
-  summary.failedNames = [...new Set(summary.failedNames)].slice(0, 8)
+  for (const match of text.matchAll(/^\s*●\s+(?!Test suite failed to run)(.+?)\s*$/gm)) summary.failedNames.push(match[1].replace(/\s+›\s+/g, ' › ').trim())
+  summary.passedNames = [...new Set(summary.passedNames)].slice(0, 300)
+  summary.failedNames = [...new Set(summary.failedNames)].slice(0, 100)
   if (summary.total === null && summary.passed !== null && summary.failed !== null) summary.total = summary.passed + summary.failed
   return summary
+}
+
+function failedUnitTestTarget(run: Run, project: Project | null, analysis: ProjectAnalysis | null): { filePath: string; codebase: 'frontend' | 'backend' | 'single' } | null {
+  if (!project || !analysis || run.kind !== 'unit' || run.status !== 'failed') return null
+  const text = `${run.error ?? ''}\n${run.output ?? ''}`.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\\/g, '/').toLowerCase()
+  const candidates: { filePath: string; codebase: 'frontend' | 'backend' | 'single' }[] = []
+  if (project.frontend_root && project.backend_root) {
+    for (const codebase of ['frontend', 'backend'] as const) {
+      for (const filePath of analysis.codebases?.[codebase]?.unit_test_files ?? []) candidates.push({ filePath, codebase })
+    }
+  } else {
+    const codebase = project.frontend_root ? 'frontend' : project.backend_root ? 'backend' : 'single'
+    const files = analysis.codebases?.[codebase]?.unit_test_files ?? analysis.unit_test_files
+    for (const filePath of files) candidates.push({ filePath, codebase })
+  }
+  const mentioned = candidates.filter(({ filePath }) => {
+    const normalizedPath = filePath.replace(/\\/g, '/').toLowerCase()
+    const basename = normalizedPath.split('/').pop() ?? normalizedPath
+    return text.includes(normalizedPath) || (basename.length > 8 && text.includes(basename))
+  })
+  const selected = mentioned.length === 1 ? mentioned[0] : mentioned.length === 0 && candidates.length === 1 ? candidates[0] : null
+  return selected ?? null
 }
 
 function RunSummary({ run }: { run: Run }) {
@@ -958,14 +1019,18 @@ function RunSummary({ run }: { run: Run }) {
   const tests = testSummary(run)
   const isFailed = run.status === 'failed'
   const knownPassed = tests.passed ?? (isFailed ? null : tests.total)
+  const perTestFindings = findings.filter((finding) => finding.title.startsWith('This test did not pass:'))
+  const issues = findings.filter((finding) => !finding.title.startsWith('This test did not pass:'))
+  const failedNames = [...new Set([...tests.failedNames, ...perTestFindings.map((finding) => finding.title.replace(/^This test did not pass:\s*/, ''))])]
   return <div className={`failure-details ${isFailed ? 'run-summary-failed' : 'run-summary-passed'}`}>
-    <b>{isFailed ? 'What needs attention' : 'What passed'}</b>
+    <b>{isFailed ? 'Test results' : 'What passed'}</b>
     <p>{isFailed
-    ? tests.failed !== null ? `${tests.failed} ${tests.failed === 1 ? 'test needs attention' : 'tests need attention'}${knownPassed !== null ? ` · ${knownPassed} ${knownPassed === 1 ? 'test passed' : 'tests passed'}` : ''}${tests.total !== null ? ` · ${tests.total} total` : ''}.` : 'This run did not complete successfully.'
+    ? tests.failed !== null ? `${tests.failed} failed · ${knownPassed ?? 'Unknown'} passed${tests.total !== null ? ` · ${tests.total} total` : ''}.` : 'This run stopped before all tests could finish.'
       : tests.total !== null ? `All ${tests.total} ${tests.total === 1 ? 'test' : 'tests'} passed.` : 'The test run completed successfully.'}</p>
-    {knownPassed === null && isFailed && <p>The runner did not include a passing-test count in the captured output.</p>}
-    {tests.passedNames.length > 0 && <div><span>Passed tests</span><ul>{tests.passedNames.map((name, index) => <li key={`passed-${index}`}>{name}</li>)}</ul></div>}
-    {isFailed && (findings.length > 0 || tests.failedNames.length > 0) && <div><span>Check these items</span><ul>{tests.failedNames.map((name, index) => <li key={`failed-${index}`}>Test did not pass: {name}</li>)}{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>File: {finding.location}</code>}</li>)}</ul></div>}
+    {knownPassed === null && isFailed && <p>The test output did not include a passed-test count.</p>}
+    {isFailed && issues.length > 0 && <div className="run-summary-issue"><span>Main issue</span><p>{issues[0].title}</p>{issues[0].location && <code>Test file: {issues[0].location}</code>}</div>}
+    {isFailed && failedNames.length > 0 && <details className="run-summary-tests"><summary>Show failed tests ({failedNames.length})</summary><ul>{failedNames.map((name, index) => <li key={`failed-${index}`}>{name}</li>)}</ul></details>}
+    {tests.passed !== null && tests.passed > 0 && <details className="run-summary-tests"><summary>Show passed tests ({tests.passed})</summary>{tests.passedNames.length > 0 ? <><ul>{tests.passedNames.map((name, index) => <li key={`passed-${index}`}>{name}</li>)}</ul>{tests.passedNames.length < tests.passed && <p>Only {tests.passedNames.length} test names were included in this run’s output.</p>}</> : <p>This run saved the passed-test count, but not individual names. Rerun with a test runner that supports verbose output to capture them.</p>}</details>}
   </div>
 }
 

@@ -82,6 +82,7 @@ export type AppliedTestTemplate = { template_id: string; codebase: 'frontend' | 
 export type ProjectAnalysis = CodebaseAnalysis & { codebases?: Partial<Record<'frontend' | 'backend' | 'single', CodebaseAnalysis>>; template_candidates?: TemplateCandidate[]; applied_test_templates?: AppliedTestTemplate[] }
 
 export type GeneratedTest = { file_path: string; content: string; model: string; codebase?: 'frontend' | 'backend' | 'single'; template_id?: string | null; source_file?: string; validation?: { status: 'passed' | 'not_run'; validator: string; message: string } }
+export type RepairedUnitTest = GeneratedTest & { original_sha256: string }
 export type TestTemplate = { id: string; title: string; description: string; sort_order: number }
 
 const configuredApiRoot = import.meta.env.VITE_API_URL?.trim()
@@ -149,6 +150,8 @@ export const api = {
   startE2ECodegen: (id: string, baseUrl: string) => request<{ task_id?: string; file_path?: string; status: string }>(`/projects/${id}/e2e/codegen`, { method: 'POST', body: JSON.stringify({ base_url: baseUrl }) }),
   e2eCodegenStatus: (id: string, taskId: string) => request<{ status: 'queued' | 'running' | 'completed' | 'failed'; result?: { file_path?: string; status?: string } | null; error?: string | null }>(`/projects/${id}/e2e/codegen/${taskId}`),
   saveGeneratedTest: (id: string, filePath: string, content: string, codebase: 'frontend' | 'backend' | 'single', templateId?: string | null, sourceFile?: string) => request<{ file_path: string; status: string }>(`/projects/${id}/generated-tests`, { method: 'POST', body: JSON.stringify({ file_path: filePath, content, codebase, template_id: templateId ?? null, source_file: sourceFile ?? null }) }),
+  repairUnitTest: (id: string, filePath: string, codebase: 'frontend' | 'backend' | 'single', output: string) => request<RepairedUnitTest>(`/projects/${id}/repair-unit-test`, { method: 'POST', body: JSON.stringify({ file_path: filePath, codebase, output }) }),
+  saveRepairedUnitTest: (id: string, filePath: string, content: string, codebase: 'frontend' | 'backend' | 'single', originalSha256: string) => request<{ file_path: string; status: string }>(`/projects/${id}/generated-tests/repair`, { method: 'POST', body: JSON.stringify({ file_path: filePath, content, codebase, original_sha256: originalSha256 }) }),
   addProject: (path: string, frontendPath: string, backendPath: string) => request<Project>('/projects', { method: 'POST', body: JSON.stringify({ path, frontend_path: frontendPath, backend_path: backendPath }) }),
   addGitHubProject: (url: string, frontendUrl: string, backendUrl: string) => request<Project>('/projects/github', { method: 'POST', body: JSON.stringify({ url, frontend_url: frontendUrl || null, backend_url: backendUrl || null }) }),
   removeProject: (id: string) => request<{ status: string }>(`/projects/${id}`, { method: 'DELETE' }),

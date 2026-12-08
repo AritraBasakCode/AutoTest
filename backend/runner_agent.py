@@ -7,6 +7,8 @@ Run with: python -m backend.runner_agent connect --server URL --code CODE
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import platform
@@ -345,6 +347,19 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
         elif task_type == "playwright-codegen":
             root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
             result = core.start_playwright_codegen(root, str(payload.get("base_url", "")))
+        elif task_type == "read-unit-test-file":
+            codebase = str(payload.get("codebase", "single"))
+            relative = str(payload.get("file_path", ""))
+            root = core.selected_codebase_root(project, codebase)
+            analysis = core.analyze_project(root)
+            detected = {str(path).replace("\\", "/") for path in analysis.get("unit_test_files", [])}
+            target = core.project_file(root, relative)
+            if relative.replace("\\", "/") not in detected or target.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx"} or not target.is_file():
+                raise ValueError("Choose an existing JavaScript or TypeScript unit-test file detected in this codebase.")
+            if target.stat().st_size > 60000:
+                raise ValueError("The selected test file is too large for an AI repair.")
+            framework = core.detected_unit_test_framework(root) or "Jest"
+            result = {"file_path": relative, "content": target.read_text(encoding="utf-8", errors="replace"), "framework": framework}
         elif task_type == "validate-generated-test":
             codebase = str(payload.get("codebase", "single"))
             root = core.selected_codebase_root(project, codebase)
@@ -368,6 +383,25 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
                 raise FileExistsError("That test file already exists. Generate again to choose another name.")
             target.write_text(str(payload.get("content", "")), encoding="utf-8")
             result = {"file_path": str(payload["file_path"]), "status": "saved"}
+        elif task_type == "write-repaired-unit-test":
+            codebase = str(payload.get("codebase", "single"))
+            relative = str(payload.get("file_path", ""))
+            root = core.selected_codebase_root(project, codebase)
+            analysis = core.analyze_project(root)
+            detected = {str(path).replace("\\", "/") for path in analysis.get("unit_test_files", [])}
+            target = core.project_file(root, relative)
+            if relative.replace("\\", "/") not in detected or target.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx"} or not target.is_file():
+                raise ValueError("The repair can only replace an existing detected unit-test file.")
+            current = target.read_text(encoding="utf-8", errors="replace")
+            expected = str(payload.get("original_sha256", ""))
+            actual = hashlib.sha256(current.encode("utf-8")).hexdigest()
+            if not expected or not hmac.compare_digest(expected, actual):
+                raise ValueError("This test file changed after the repair was prepared. Generate a fresh repair.")
+            content = str(payload.get("content", ""))
+            if not content or len(content) > 60000:
+                raise ValueError("The repaired test file is empty or too large.")
+            target.write_text(content, encoding="utf-8")
+            result = {"file_path": relative, "status": "updated"}
         else:
             raise ValueError(f"Unsupported runner task: {task_type}")
         api_request(config["server"], f"/runner/tasks/{task['id']}/complete", config["token"], {"result": result})

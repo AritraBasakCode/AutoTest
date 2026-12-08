@@ -120,6 +120,15 @@
 :root[data-theme="dark"] .project-picker-menu-footer { border-color: #3b3b42; }
 :root[data-theme="dark"] .codebase-selector select,
 :root[data-theme="dark"] .unit-template-picker select { background-color: #19191c; border-color: #414149; color: #ededf2; }
+:root[data-theme="dark"] .failure-details .run-summary-issue { background: #302325; border-color: #563638; }
+:root[data-theme="dark"] .run-summary-tests { border-color: #563638; }
+:root[data-theme="dark"] .repair-unit-test { background: #302b40 !important; border-color: #4e4566 !important; color: #d3c7ff !important; }
+:root[data-theme="dark"] .repair-test-preview { background: #25232d; border-color: #49415d; }
+:root[data-theme="dark"] .repair-test-preview>div:first-child { color: #e1dcf2; }
+:root[data-theme="dark"] .repair-test-preview>div:first-child span,
+:root[data-theme="dark"] .repair-test-preview>p,
+:root[data-theme="dark"] .repair-test-preview>small { color: #b9b4c6; }
+:root[data-theme="dark"] .repair-test-preview pre { background: #1b1a20; border-color: #3b3943; color: #e6e3ed; }
 :root[data-theme="dark"] .ai-answer { background: #26222f; border-color: #453d55; }
 :root[data-theme="dark"] .ai-answer p { color: #d0cbd9; }
 :root[data-theme="dark"] .ai-explain { background: #2b2638; border-color: #49405f; color: #c9baf8; }
