@@ -137,5 +137,5 @@ export const api = {
     method: 'POST', body: JSON.stringify({ kind, confirm_security_scope: confirmSecurityScope, codebase, test_files: testFiles }),
   }),
   cancelRun: (runId: string) => request<{ status: string }>(`/runs/${runId}/cancel`, { method: 'POST' }),
-  explain: (input: { command: string; output: string; status: Run['status'] }) => request<{ model: string; explanation: string }>('/ai/explain', { method: 'POST', body: JSON.stringify(input) }),
+  explain: (input: { command: string; output: string; status: Run['status'] }) => request<{ model: string; explanation: unknown }>('/ai/explain', { method: 'POST', body: JSON.stringify(input) }),
 }

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
-  Activity, ArrowRight, ArrowUpRight, Bell, Bug, Check, ChevronDown,
-  ChevronRight, CircleHelp, Clock3, Command, FileCode2, FlaskConical,
-  Eye, EyeOff, Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Play, Plus, Search,
-  Settings2, Shield, Sparkles, TerminalSquare, X, Zap,
+  Activity, ArrowRight, ArrowUpRight, Bug, Check, ChevronDown,
+  ChevronRight, CircleHelp, Clock3, Command, FlaskConical,
+  Eye, EyeOff, Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Play, Plus, X,
+  Settings2, Shield, Sparkles, TerminalSquare, Zap,
 } from 'lucide-react'
 import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type Run, type Runner, type TestTemplate } from './api'
 import { authLinkFlow, cachedSession, getAccessToken, setAccountPassword, signIn, signOut, signUp, supabaseAuthEnabled, supabaseAuthRequired, type WebSession } from './auth'
@@ -12,6 +12,8 @@ import './loading.css'
 
 type KindFilter = 'all' | Run['kind']
 type Theme = 'light' | 'dark'
+type NoticeTone = 'success' | 'error' | 'info'
+type Notice = { message: string; tone: NoticeTone }
 const UNIT_TEST_CONFIG_PREFIXES = ['jest.config.', 'babel.config.', 'metro.config.', 'react-native.config.', 'vitest.config.', 'vite.config.', 'webpack.config.', 'rollup.config.', 'eslint.config.', 'prettier.config.', 'postcss.config.', 'tailwind.config.', '.eslintrc.', '.prettierrc.', '.babelrc.', '.swcrc.']
 
 function isUnitTestConfigPath(path: string): boolean {
@@ -28,6 +30,31 @@ function LoadingIndicator({ label, compact = false }: { label: string; compact?:
   return <span className={`autotest-loading${compact ? ' compact' : ''}`} role="status" aria-live="polite"><span className="autotest-loader-box"><span className="autotest-loader" aria-hidden="true"/></span><span>{label}</span></span>
 }
 
+function explanationText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) return value.map(explanationText).filter(Boolean).join('\n')
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of ['text', 'content', 'explanation', 'summary']) {
+      if (key in record) {
+        const text = explanationText(record[key])
+        if (text) return text
+      }
+    }
+  }
+  return ''
+}
+
+function simpleGenerationIssue(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/too large|12,000 characters|character limit/i.test(message)) return 'This source file is too large for one draft. Choose a smaller source file and try again.'
+  if (/transform check|transformer rejected|TS\d+|did not pass this project/i.test(message)) return 'The draft did not fit this project’s test setup. Choose a smaller, focused source file and try again.'
+  if (/unreadable|truncated|did not contain a test source|could not read/i.test(message)) return 'The AI could not return a complete test draft. Try again with a smaller source file.'
+  if (/\b(402|429)\b|quota|credits.*deplet/i.test(message)) return 'The AI service is temporarily out of available credits or requests. Try again later or check its billing settings.'
+  if (/AI provider error|Gemini|OpenRouter/i.test(message)) return 'The AI service could not generate this test. Check the workspace AI settings and try again.'
+  return 'AutoTest could not create this test. Check the source and project test setup, then try again.'
+}
+
 function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme)
   const [webSession, setWebSession] = useState<WebSession | null>(cachedSession)
@@ -38,7 +65,7 @@ function App() {
   const [pairingBusy, setPairingBusy] = useState(false)
   const pairingRequestInFlight = useRef(false)
   const pairingAutoAttempted = useRef(false)
-  const [projectSelecting, setProjectSelecting] = useState(false)
+  const [projectSelecting, setProjectSelecting] = useState<'' | 'single' | 'split'>('')
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [runs, setRuns] = useState<Run[]>([])
@@ -51,7 +78,8 @@ function App() {
   const [selectedE2ETestFiles, setSelectedE2ETestFiles] = useState<string[]>([])
   const [unitTestTemplates, setUnitTestTemplates] = useState<TestTemplate[]>([])
   const [selectedUnitTemplateId, setSelectedUnitTemplateId] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNoticeState] = useState<Notice | null>(null)
+  const setNotice = (message: string, tone: NoticeTone = 'success') => setNoticeState(message ? { message, tone } : null)
   const [projectDialog, setProjectDialog] = useState(false)
   const [securityDialog, setSecurityDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState(false)
@@ -114,7 +142,7 @@ function App() {
       // ordinary saved sessions can enter the workspace directly.
       if (token && !authLinkFlow()) setWebSession(cachedSession())
       else setWebSession(null)
-    }).catch((error: Error) => { setWebSession(null); setNotice(error.message) }).finally(() => setAuthReady(true))
+    }).catch((error: Error) => { setWebSession(null); setNotice(error.message, 'error') }).finally(() => setAuthReady(true))
   }, [])
 
   useEffect(() => {
@@ -152,7 +180,7 @@ function App() {
     Promise.all((["unit", "e2e", "security"] as const).map(async (kind) => [kind, await api.aiSettings(kind)] as const))
       .then((entries) => setAIConfigs((current) => ({ ...current, ...Object.fromEntries(entries) })))
       .catch(() => undefined)
-    loadProjects().catch((error: Error) => setNotice(error.message)).finally(() => setWorkspaceLoading(false))
+    loadProjects().catch((error: Error) => setNotice(error.message, 'error')).finally(() => setWorkspaceLoading(false))
     if (supabaseAuthEnabled) api.runners().then(setRunners).catch(() => undefined)
   }, [loadProjects, webSession])
 
@@ -170,7 +198,7 @@ function App() {
       setRuns([])
       return
     }
-    loadRuns().catch((error: Error) => setNotice(error.message))
+    loadRuns().catch((error: Error) => setNotice(error.message, 'error'))
     const timer = window.setInterval(() => loadRuns().catch(() => undefined), 1800)
     return () => window.clearInterval(timer)
   }, [loadRuns, webSession])
@@ -181,7 +209,7 @@ function App() {
     api.analyzeProject(selectedId).then((result) => {
       setAnalysis(result)
       if (result.codebases?.backend?.unit_script && !result.codebases?.frontend?.unit_script) setRunCodebase('backend')
-    }).catch((error: Error) => setNotice(error.message)).finally(() => setProjectAnalysisLoading(false))
+    }).catch((error: Error) => setNotice(error.message, 'error')).finally(() => setProjectAnalysisLoading(false))
     const currentProject = projects.find((item) => item.id === selectedId)
     const initialCodebase = currentProject?.frontend_root && currentProject?.backend_root ? 'frontend' : currentProject?.backend_root ? 'backend' : 'single'
     setRunCodebase(initialCodebase)
@@ -213,12 +241,12 @@ function App() {
           setE2eCodegenStatus('')
           if (path) {
             setE2eCodegenPath(path)
-            setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${path}.`)
-          } else setNotice('The runner started Codegen but did not return the test file path. Refresh analysis after recording.')
+            setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${path}.`, 'info')
+          } else setNotice('The runner started Codegen but did not return the test file path. Refresh analysis after recording.', 'info')
         } else if (task.status === 'failed') {
           setE2eCodegenTaskId('')
           setE2eCodegenStatus('')
-          setNotice(task.error || 'Playwright setup did not finish. Check the runner and retry.')
+          setNotice(task.error || 'Playwright setup did not finish. Check the runner and retry.', 'error')
         } else {
           setE2eCodegenStatus(task.status === 'running' ? 'Installing Playwright and Chromium on the connected computer…' : 'Waiting for the connected computer to prepare Playwright…')
         }
@@ -235,7 +263,7 @@ function App() {
 
   useEffect(() => {
     if (!notice) return
-    const timer = window.setTimeout(() => setNotice(''), 6500)
+    const timer = window.setTimeout(() => setNotice(''), notice.tone === 'error' ? 9000 : 6500)
     return () => window.clearTimeout(timer)
   }, [notice])
 
@@ -272,8 +300,8 @@ function App() {
       setLocalFrontendUrl('')
       setLocalBackendUrl('')
       setProjectDialog(false)
-      setNotice(`Created project ${added.name}`)
-    } catch (error) { setNotice((error as Error).message) }
+      setNotice(`Created project ${added.name}`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setBusy(false) }
   }
 
@@ -288,8 +316,8 @@ function App() {
       setGithubFrontendUrl('')
       setGithubBackendUrl('')
       setProjectDialog(false)
-      setNotice(`Cloned and connected ${added.name}`)
-    } catch (error) { setNotice((error as Error).message) }
+      setNotice(`Cloned and connected ${added.name}`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setBusy(false) }
   }
 
@@ -297,8 +325,8 @@ function App() {
     try {
       const path = await window.autotest?.selectFolder()
       if (path) setter(path)
-      else if (!window.autotest) setNotice('Folder picker is available in the installed Windows app.')
-    } catch (error) { setNotice((error as Error).message) }
+      else if (!window.autotest) setNotice('Folder picker is available in the installed desktop app.', 'info')
+    } catch (error) { setNotice((error as Error).message, 'error') }
   }
 
   const removeProject = async () => {
@@ -307,8 +335,8 @@ function App() {
     try {
       await api.removeProject(project.id)
       await loadProjects()
-      setNotice(`Removed ${project.name} from the workspace`)
-    } catch (error) { setNotice((error as Error).message) }
+      setNotice(`Removed ${project.name} from the workspace`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setBusy(false) }
   }
 
@@ -317,7 +345,7 @@ function App() {
     if (kind === 'security' && !confirmSecurityScope) { setSecurityDialog(true); return }
     if (kind === 'e2e' && !e2eReady) {
       document.getElementById('e2e-test-generator')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      setNotice('Record a browser flow or generate an E2E spec before running Playwright.')
+      setNotice('Record a browser flow or generate an E2E spec before running Playwright.', 'info')
       return
     }
     setBusy(true)
@@ -326,16 +354,16 @@ function App() {
       const testFiles = kind === 'unit' ? selectedUnitTestFiles : kind === 'e2e' ? selectedE2ETestFiles : []
       const run = await api.startRun(project.id, kind, confirmSecurityScope, codebase, testFiles)
       await loadRuns()
-      setNotice(`${kind === 'security' ? 'Security assessment' : kind === 'e2e' ? 'E2E tests' : 'Unit tests'} queued`)
+      setNotice(`${kind === 'security' ? 'Security assessment' : kind === 'e2e' ? 'E2E tests' : 'Unit tests'} queued`, 'success')
       setExpandedRun(run.id)
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setBusy(false); setSecurityDialog(false) }
   }
 
   const cancelRun = async (run: Run) => {
     setCancellingRunId(run.id)
-    try { await api.cancelRun(run.id); await loadRuns(); setNotice('Run cancelled') }
-    catch (error) { setNotice((error as Error).message) }
+    try { await api.cancelRun(run.id); await loadRuns(); setNotice('Run cancelled', 'success') }
+    catch (error) { setNotice((error as Error).message, 'error') }
     finally { setCancellingRunId('') }
   }
 
@@ -347,15 +375,15 @@ function App() {
       setAnalysis(result.analysis)
       await loadProjects()
       const added = Object.entries(result.added_scripts).flatMap(([key, value]) => typeof value === 'string' ? [`${key}: ${value}`] : Object.entries(value).map(([name, command]) => `${key} ${name}: ${command}`))
-      setNotice(added.length ? `Generated ${added.join(' · ')}` : 'Analysis complete; no safe script changes were needed')
-    } catch (error) { setNotice((error as Error).message) }
+      setNotice(added.length ? `Generated ${added.join(' · ')}` : 'Analysis complete; no safe script changes were needed', 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setAnalysisBusy(false) }
   }
 
   const generateTemplateTests = async () => {
     if (!project) return
     if (!aiConfigs.unit.configured) {
-      setNotice('Set up the unit-test AI provider in App settings before generating default tests.')
+      setNotice('Set up the unit-test AI provider in App settings before generating default tests.', 'info')
       return
     }
     setTemplateGenerationBusy(true)
@@ -369,7 +397,7 @@ function App() {
       const candidates = fresh.template_candidates ?? []
       if (!candidates.length) {
         setTemplateGenerationProgress('')
-        setNotice('No matching source files were found for the default test templates. Check the codebase analysis and test runner setup.')
+        setNotice('No matching source files were found for the default test templates. Check the codebase analysis and test runner setup.', 'info')
         return
       }
       for (let index = 0; index < candidates.length; index += 1) {
@@ -378,22 +406,22 @@ function App() {
         try {
           const draft = await api.generateUnitTests(project.id, candidate.source_file, candidate.codebase, candidate.template_id)
           if (draft.validation?.status !== 'passed') {
-            skipped.push(`${candidate.title} (${candidate.codebase}: validation unavailable)`)
+            skipped.push(`${candidate.title} (${candidate.codebase}: the draft could not be checked safely)`)
             continue
           }
           await api.saveGeneratedTest(project.id, draft.file_path, draft.content, draft.codebase ?? candidate.codebase, candidate.template_id, candidate.source_file)
           saved.push(`${candidate.title} → ${draft.file_path}`)
         } catch (error) {
-          errors.push(`${candidate.title} (${candidate.codebase}): ${(error as Error).message}`)
+          errors.push(`${candidate.title} (${candidate.codebase}): ${simpleGenerationIssue(error)}`)
         }
       }
       setAnalysis(await api.analyzeProject(project.id))
-      const summary = [saved.length ? `Saved ${saved.length}: ${saved.join('; ')}` : '', skipped.length ? `Skipped ${skipped.length}: ${skipped.join('; ')}` : '', errors.length ? `Needs attention: ${errors.join('; ')}` : ''].filter(Boolean).join(' · ')
+      const summary = [saved.length ? `Saved ${saved.length}: ${saved.join('; ')}` : '', skipped.length ? `Skipped ${skipped.length}: ${skipped.join('; ')}` : '', errors.length ? `Could not finish: ${errors.join('; ')}` : ''].filter(Boolean).join(' · ')
       setTemplateGenerationProgress(summary || 'No template tests were generated.')
-      setNotice(saved.length ? `Generated and saved ${saved.length} validated template test${saved.length === 1 ? '' : 's'}.` : 'Template analysis finished; no validated tests were saved.')
+      setNotice(saved.length ? `Generated and saved ${saved.length} validated template test${saved.length === 1 ? '' : 's'}.` : 'Template analysis finished; no validated tests were saved.', errors.length ? 'info' : 'success')
     } catch (error) {
       setTemplateGenerationProgress('')
-      setNotice((error as Error).message)
+      setNotice((error as Error).message, 'error')
     } finally {
       setTemplateGenerationBusy(false)
     }
@@ -404,7 +432,7 @@ function App() {
     setGenerationBusy(true)
     setSavedTestConfirmation('')
     try { setGeneratedTest(await api.generateUnitTests(project.id, generationSource.trim(), runCodebase, selectedUnitTemplateId)) }
-    catch (error) { setNotice((error as Error).message) }
+    catch (error) { setNotice((error as Error).message, 'error') }
     finally { setGenerationBusy(false) }
   }
 
@@ -412,7 +440,7 @@ function App() {
     if (!project || !e2eBaseUrl.trim() || !e2eUserFlow.trim()) return
     setE2eGenerationBusy(true)
     try { setGeneratedE2eTest(await api.generateE2ETests(project.id, e2eBaseUrl.trim(), e2eUserFlow.trim())) }
-    catch (error) { setNotice((error as Error).message) }
+    catch (error) { setNotice((error as Error).message, 'error') }
     finally { setE2eGenerationBusy(false) }
   }
 
@@ -425,12 +453,12 @@ function App() {
       if (result.task_id) {
         setE2eCodegenTaskId(result.task_id)
         setE2eCodegenStatus('Waiting for the connected computer to prepare Playwright…')
-        setNotice('Playwright setup started on the connected computer. Keep the runner open while dependencies and Chromium are prepared.')
+        setNotice('Playwright setup started on the connected computer. Keep the runner open while dependencies and Chromium are prepared.', 'info')
       } else if (result.file_path) {
         setE2eCodegenPath(result.file_path)
-        setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${result.file_path}.`)
-      } else setNotice('The runner did not start Playwright Codegen. Retry after checking the runner status.')
-    } catch (error) { setNotice((error as Error).message) }
+        setNotice(`Playwright recorder opened. Perform the flow, then close its browser and Inspector windows to finish ${result.file_path}.`, 'info')
+      } else setNotice('The runner did not start Playwright Codegen. Retry after checking the runner status.', 'error')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setE2eCodegenBusy(false) }
   }
 
@@ -444,11 +472,11 @@ function App() {
       const found = files.some((path) => path === e2eCodegenPath || path.endsWith(`/${e2eCodegenPath}`))
       if (found) {
         setE2eCodegenPath('')
-        setNotice(`Recorded test detected at ${e2eCodegenPath}. E2E testing is ready to run.`)
+        setNotice(`Recorded test detected at ${e2eCodegenPath}. E2E testing is ready to run.`, 'success')
       } else {
-        setNotice(`No recorded spec found yet. Finish and close the Playwright Inspector; the file will be saved to ${e2eCodegenPath}.`)
+        setNotice(`No recorded spec found yet. Finish and close the Playwright Inspector; the file will be saved to ${e2eCodegenPath}.`, 'info')
       }
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setE2eCodegenCheckBusy(false) }
   }
 
@@ -459,10 +487,10 @@ function App() {
       const savedCodebase = generatedTest.codebase ?? runCodebase
       await api.saveGeneratedTest(project.id, generatedTest.file_path, generatedTest.content, savedCodebase, generatedTest.template_id, generatedTest.source_file)
       setSavedTestConfirmation(`${generatedTest.file_path} saved successfully. Run unit tests to verify it.`)
-      setNotice(`Saved ${generatedTest.file_path}.`)
+      setNotice(`Saved ${generatedTest.file_path}.`, 'success')
       setGeneratedTest(null)
       setAnalysis(await api.analyzeProject(project.id))
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setSavingGeneratedTest(false) }
   }
 
@@ -477,12 +505,12 @@ function App() {
         const setup = await api.setupTestScripts(project.id)
         setAnalysis(setup.analysis)
         await loadProjects()
-        setNotice(setup.analysis.e2e_script ? `Saved ${savedPath}; ${setup.analysis.e2e_script} is ready to run.` : `Saved ${savedPath}. Playwright and Chromium will be set up automatically when you run E2E tests.`)
+        setNotice(setup.analysis.e2e_script ? `Saved ${savedPath}; ${setup.analysis.e2e_script} is ready to run.` : `Saved ${savedPath}. Playwright and Chromium will be set up automatically when you run E2E tests.`, 'success')
       } catch (error) {
-        setNotice(`Saved ${savedPath}, but automatic script setup failed: ${(error as Error).message}`)
+        setNotice(`Saved ${savedPath}, but automatic script setup failed: ${(error as Error).message}`, 'error')
         api.analyzeProject(project.id).then(setAnalysis).catch(() => undefined)
       }
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setE2ESaveBusy(false) }
   }
 
@@ -490,8 +518,10 @@ function App() {
     setAiBusyRun(run.id)
     try {
       const result = await api.explain({ command: run.command, output: run.output || run.error || 'No output captured.', status: run.status })
-      setAiAnswer((current) => ({ ...current, [run.id]: result.explanation }))
-    } catch (error) { setNotice((error as Error).message) }
+      const explanation = explanationText(result.explanation)
+      if (!explanation) throw new Error('The AI returned an empty explanation. Please try again.')
+      setAiAnswer((current) => ({ ...current, [run.id]: explanation }))
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setAiBusyRun('') }
   }
 
@@ -504,7 +534,7 @@ function App() {
       setOpenRouterConfigured(openRouter.configured)
       setAIConfigs({ unit, e2e, security })
       if (supabaseAuthEnabled) setRunners(await api.runners())
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setSettingsBusy(false) }
   }
 
@@ -516,7 +546,7 @@ function App() {
       const result = await api.createRunnerPairingCode()
       setPairingCode(result.pairing_code)
       setPairingExpiry(result.expires_at)
-    } catch (error) { setNotice((error as Error).message) }
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { pairingRequestInFlight.current = false; setPairingBusy(false) }
   }
 
@@ -528,23 +558,23 @@ function App() {
   }, [projectDialog, webSession, pairingBusy, pairingCode, pairingExpiry])
 
   const addProjectFromRunner = async (runnerId: string, mode: 'single' | 'split') => {
-    setProjectSelecting(true)
+    setProjectSelecting(mode)
     try {
       const result = await api.selectRunnerProject(runnerId, mode)
-      if (result.cancelled || !result.project) { setNotice('Folder selection cancelled; no project was added.'); return }
+      if (result.cancelled || !result.project) { setNotice('Folder selection cancelled; no project was added.', 'info'); return }
       const added = result.project
       setProjects((current) => [added, ...current.filter((item) => item.id !== added.id)])
       setSelectedId(added.id)
       setProjectDialog(false)
-      setNotice(`Connected ${added.name}`)
-    } catch (error) { setNotice((error as Error).message) }
-    finally { setProjectSelecting(false) }
+      setNotice(`Connected ${added.name}`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
+    finally { setProjectSelecting('') }
   }
 
   const revokeRunner = async (runnerId: string) => {
     setRevokingRunnerId(runnerId)
     try { await api.revokeRunner(runnerId); setRunners(await api.runners()) }
-    catch (error) { setNotice((error as Error).message) }
+    catch (error) { setNotice((error as Error).message, 'error') }
     finally { setRevokingRunnerId('') }
   }
 
@@ -558,8 +588,8 @@ function App() {
     try {
       const saved = await api.saveAISettings(kind, { provider: config.provider, model: config.model, base_url: config.base_url })
       setAIConfigs((current) => ({ ...current, [kind]: saved }))
-      setNotice(`${kind.toUpperCase()} AI settings saved on this computer.`)
-    } catch (error) { setNotice((error as Error).message) }
+      setNotice(`${kind.toUpperCase()} AI settings saved on this computer.`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setSettingsBusy(false) }
   }
 
@@ -570,11 +600,11 @@ function App() {
       const report = buildRunReport(project, runs)
       if (window.autotest) {
         const file = await window.autotest.saveRunReport(report, `${safeFileName(project.name)}-test-report.pdf`)
-        if (file) setNotice(`Saved test report: ${file}`)
+        if (file) setNotice(`Saved test report: ${file}`, 'success')
       } else {
         const reportWindow = window.open('', '_blank')
         if (!reportWindow) {
-          setNotice('Allow pop-ups for AutoTest AI, then try downloading the PDF report again.')
+          setNotice('Allow pop-ups for AutoTest AI, then try downloading the PDF report again.', 'info')
           return
         }
         reportWindow.document.open()
@@ -583,10 +613,10 @@ function App() {
         window.setTimeout(() => {
           reportWindow.focus()
           reportWindow.print()
-          setNotice('In the print dialog, choose “Save as PDF” to download the report.')
+          setNotice('In the print dialog, choose “Save as PDF” to download the report.', 'info')
         }, 300)
       }
-    } catch (error) { setNotice(`Could not create PDF report: ${(error as Error).message}`) }
+    } catch (error) { setNotice(`Could not create PDF report: ${(error as Error).message}`, 'error') }
     finally { setReportBusy(false) }
   }
 
@@ -604,19 +634,19 @@ function App() {
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Command size={19} strokeWidth={2.3} /></div><span>AutoTest<span className="brand-ai"> AI</span></span></div>
-      <div className="workspace-select"><div className="workspace-avatar">P</div><span className="workspace-text"><b>Local workspace</b><small>Runs stay on this machine</small></span><ChevronDown size={15} /></div>
+      <div className="workspace-select"><div className="workspace-avatar">P</div><span className="workspace-text"><b>Local workspace</b><small>Runs stay on this machine</small></span></div>
       <div className="side-label">PROJECT</div>
       <div className="project-picker"><FolderGit2 size={15}/><select aria-label="Choose project" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}><option value="">No project connected</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={14}/></div>
       <button className="add-project-side" onClick={() => setProjectDialog(true)}><Plus size={14}/> Connect project</button>
       <div className="side-label nav-label">TESTING</div>
       <nav>{[{ label: 'Overview', icon: Gauge }, { label: 'Test runs', icon: Activity, count: String(runs.length) }, { label: 'AI assistant', icon: Sparkles, badge: 'Nemotron' }].map(({ label, icon: Icon, count, badge }) => <button key={label} className={`nav-item ${activeNav === label ? 'selected' : ''}`} onClick={() => { setActiveNav(label); if (label === 'AI assistant') setAiDialog(true) }}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{count && <em>{count}</em>}{badge && <small>{badge}</small>}</button>)}</nav>
       <div className="side-label nav-label">PROJECT</div>
-      <nav><button className="nav-item" onClick={() => setNotice('Coverage is reported by your project test runner when available')}><FileCode2 size={17}/><span>Code coverage</span></button><button className="nav-item" onClick={removeProject} disabled={!project || busy}><Settings2 size={17}/>{busy ? <LoadingIndicator label="Working…" compact/> : <span>Remove project</span>}</button></nav>
+      <nav><button className="nav-item" onClick={removeProject} disabled={!project || busy}><Settings2 size={17}/>{busy ? <LoadingIndicator label="Working…" compact/> : <span>Remove project</span>}</button></nav>
       <div className="sidebar-bottom"><div className="usage-card"><div className="usage-title"><Activity size={14}/><b>Local runner</b><span>{health?.status === 'ok' ? 'Ready' : 'Offline'}</span></div><div className="usage-track"><span style={{ width: health?.status === 'ok' ? '100%' : '15%' }}/></div><small>SQLite · {health?.database ?? 'local data'}</small></div><button className="profile" onClick={openSettings}><div className="profile-avatar"><Settings2 size={15}/></div><span><b>App settings</b><small>AI provider keys and configuration</small></span></button></div>
     </aside>
 
     <main className="main-content">
-      <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? 'online' : ''}`}><i/>{remoteRunnerMode ? (projectRunnerOnline ? 'Local runner online' : 'Local runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner offline')}</span><button className="icon-button" aria-label="Search runs" onClick={() => setNotice('Use the run type filters to find recent runs')}><Search size={17}/></button><button className="icon-button notification" aria-label="Notifications"><Bell size={17}/></button><div className="top-divider"/><button className="help-link" onClick={openSettings}><CircleHelp size={16}/> Settings</button></div></header>
+      <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? 'online' : ''}`}><i/>{remoteRunnerMode ? (projectRunnerOnline ? 'Local runner online' : 'Local runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner offline')}</span><div className="top-divider"/><button className="help-link" onClick={openSettings}><CircleHelp size={16}/> Settings</button></div></header>
       <div className="page-content">
         <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}>{busy ? <LoadingIndicator label="Starting…" compact/> : <><Play size={15} fill="currentColor"/> Run {selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'unit tests'}</>}</button></div>
 
@@ -643,13 +673,13 @@ function App() {
           <section className="metrics-grid"><Metric icon={<Check size={17}/>} label="Pass rate" value={passRate} change={`${passed} passed`} note={`${completed.length} completed runs`} tone="green" chart="pass"/><Metric icon={<Clock3 size={17}/>} label="Average runtime" value={avgDuration} change={`${runs.length} total`} note="for this project" tone="blue" chart="time"/><Metric icon={<Sparkles size={17}/>} label="Unit-test draft model" value={aiConfigs.unit.configured ? 'Ready' : 'Setup'} change={aiConfigs.unit.model} note="Unit-test drafts" tone="orange" chart="security"/></section>
           <section className="test-cards-section"><div className="section-heading"><div><h2>Run a test suite</h2><p>Runs the test command configured by the project.</p></div><button className="text-button" onClick={() => setActiveNav('Test runs')}>Run history <ArrowRight size={15}/></button></div>{(selectedUnitAnalysis?.unit_test_files?.length ?? 0) > 0 && selectedUnitAnalysis?.package_manager !== 'swiftpm' && selectedUnitAnalysis?.package_manager !== 'xcode' && <details className="unit-file-selection"><summary>Select specific unit test files <span>{selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'All files will run'}</span></summary><p>Choose files to run only those tests. Leave all unchecked to run the full unit-test suite.</p><div className="unit-file-list">{selectedUnitAnalysis!.unit_test_files.map((path) => <label key={path}><input type="checkbox" checked={selectedUnitTestFiles.includes(path)} onChange={(event) => setSelectedUnitTestFiles((current) => event.target.checked ? [...current, path] : current.filter((file) => file !== path))}/><code title={path}>{path}</code></label>)}</div><button type="button" className="text-button" onClick={() => setSelectedUnitTestFiles([])}>Clear selection (run all)</button></details>}{e2eTestFiles.length > 0 && <details className="unit-file-selection e2e-file-selection"><summary>Select specific E2E test files <span>{selectedE2ETestFiles.length ? `${selectedE2ETestFiles.length} selected` : 'All files will run'}</span></summary><p>Choose Playwright spec files to run only those tests. Leave all unchecked to run the full E2E suite.</p><div className="unit-file-list">{e2eTestFiles.map((path) => <label key={path}><input type="checkbox" checked={selectedE2ETestFiles.includes(path)} onChange={(event) => setSelectedE2ETestFiles((current) => event.target.checked ? [...current, path] : current.filter((file) => file !== path))}/><code title={path}>{path}</code></label>)}</div><button type="button" className="text-button" onClick={() => setSelectedE2ETestFiles([])}>Clear selection (run all)</button></details>}<div className="test-cards">
             <TestCard icon={<FlaskConical size={18}/>} tone="purple" title="Unit tests" tag="UNIT" detail="Runs the discovered script in the selected codebase." meta={selectedUnitScript ? `${selectedUnitAnalysis?.package_manager ?? project.manager} run ${selectedUnitScript}` : 'Add test:unit or test script'} disabled={!selectedUnitScript || activeRun || busy} busy={busy} onRun={() => startRun('unit')}/>
-            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs browser specs on the connected computer. First use installs Playwright and Chromium automatically." meta={!e2eEligible ? 'Connect a frontend or app folder' : (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok') ? 'Connect the local runner to continue' : e2eAnalysis?.e2e_script ? `${e2eAnalysis.package_manager} run ${e2eAnalysis.e2e_script}` : e2eReady ? `${e2eAnalysis?.e2e_test_file_count} Playwright spec${e2eAnalysis?.e2e_test_file_count === 1 ? '' : 's'} ready` : 'Record a browser flow to create the first spec'} disabled={!e2eEligible || !analysis || activeRun || busy || (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok')} busy={busy} actionLabel={e2eReady ? 'Run' : 'Record'} onRun={() => { if (e2eReady) void startRun('e2e'); else { document.getElementById('e2e-test-generator')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); setNotice('Enter your app URL and record a browser flow to create the first E2E spec.') } }}/>
-            <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security testing" tag={securityReady ? 'STRIX' : 'SETUP'} detail="Run a scoped Strix security assessment against the connected local repositories." meta={activeRun ? 'Another test run is active. Finish or cancel it first.' : busy ? 'Another app operation is in progress.' : !aiConfigs.security.configured ? 'Workspace Gemini key is not configured' : !securityRuntimeReady ? (remoteRunnerMode ? 'Connect an online runner with Strix and Docker' : 'Install Strix and start Docker') : `${aiConfigs.security.model} · up to ${securityBudget} per scan`} disabled={busy || activeRun} busy={busy} actionLabel={!aiConfigs.security.configured ? 'Configure' : !securityRuntimeReady ? 'Check setup' : 'Run'} onRun={() => { if (!aiConfigs.security.configured) void openSettings(); else if (!securityRuntimeReady) setNotice(remoteRunnerMode ? 'An online runner with Strix and Docker is required for security scans.' : 'Security scans need Strix and a running Docker Desktop.'); else setSecurityDialog(true) }}/>
+            <TestCard icon={<Activity size={18}/>} tone="blue" title="E2E tests" tag="PLAYWRIGHT" detail="Runs browser specs on the connected computer. First use installs Playwright and Chromium automatically." meta={!e2eEligible ? 'Connect a frontend or app folder' : (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok') ? 'Connect the local runner to continue' : e2eAnalysis?.e2e_script ? `${e2eAnalysis.package_manager} run ${e2eAnalysis.e2e_script}` : e2eReady ? `${e2eAnalysis?.e2e_test_file_count} Playwright spec${e2eAnalysis?.e2e_test_file_count === 1 ? '' : 's'} ready` : 'Record a browser flow to create the first spec'} disabled={!e2eEligible || !analysis || activeRun || busy || (remoteRunnerMode ? !projectRunnerOnline : health?.status !== 'ok')} busy={busy} actionLabel={e2eReady ? 'Run' : 'Record'} onRun={() => { if (e2eReady) void startRun('e2e'); else { document.getElementById('e2e-test-generator')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); setNotice('Enter your app URL and record a browser flow to create the first E2E spec.', 'info') } }}/>
+            <TestCard icon={<LockKeyhole size={18}/>} tone="orange" title="Security testing" tag={securityReady ? 'STRIX' : 'SETUP'} detail="Run a scoped Strix security assessment against the connected local repositories." meta={activeRun ? 'Another test run is active. Finish or cancel it first.' : busy ? 'Another app operation is in progress.' : !aiConfigs.security.configured ? 'Workspace Gemini key is not configured' : !securityRuntimeReady ? (remoteRunnerMode ? 'Connect an online runner with Strix and Docker' : 'Install Strix and start Docker') : `${aiConfigs.security.model} · up to ${securityBudget} per scan`} disabled={busy || activeRun} busy={busy} actionLabel={!aiConfigs.security.configured ? 'Configure' : !securityRuntimeReady ? 'Check setup' : 'Run'} onRun={() => { if (!aiConfigs.security.configured) void openSettings(); else if (!securityRuntimeReady) setNotice(remoteRunnerMode ? 'An online runner with Strix and Docker is required for security scans.' : 'Security scans need Strix and a running Docker Desktop.', 'info'); else setSecurityDialog(true) }}/>
           </div></section>
           <section className="runs-section"><div className="section-heading runs-heading"><div><h2>{activeNav === 'Test runs' ? 'Test run history' : 'Recent activity'}</h2><p>Live status, exit codes, and captured runner output.</p></div><div className="run-actions"><button className="secondary-button" disabled={!runs.length || reportBusy} onClick={exportRunReport}>{reportBusy ? <LoadingIndicator label="Preparing PDF…" compact/> : window.autotest ? 'Export PDF report' : 'Download PDF report'}</button><button className="icon-button more-runs" onClick={() => loadRuns()} aria-label="Refresh runs"><MoreHorizontal size={19}/></button></div></div>
             <div className="run-filters">{(['all', 'unit', 'e2e', 'security'] as const).map((kind) => <button key={kind} className={activeKind === kind ? 'filter-active' : ''} onClick={() => setActiveKind(kind)}>{kind === 'all' ? 'All runs' : kind === 'e2e' ? 'E2E' : kind === 'security' ? 'Security' : 'Unit'}</button>)}</div>
             <div className="run-table"><div className="table-head"><span>RUN</span><span>TYPE</span><span>STATUS</span><span>STARTED</span><span/></div>
-              {visibleRuns.length ? visibleRuns.map((run) => <div className="run-row-wrap" key={run.id}><div className="run-row"><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="row-arrow" onClick={() => setExpandedRun(expandedRun === run.id ? '' : run.id)} aria-label="Show run output"><ArrowUpRight size={16}/></button></div>{expandedRun === run.id && <div className="run-output"><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{run.status === 'failed' && <FailureDetails run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? '<LoadingIndicator label="Waiting for process output…" compact/>' : 'No output was captured.')}</pre>{aiAnswer[run.id] && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
+              {visibleRuns.length ? visibleRuns.map((run) => <div className="run-row-wrap" key={run.id}><div className="run-row"><div className="run-title"><div className={`run-icon ${run.kind}`}><RunIcon kind={run.kind}/></div><div><b>{run.kind === 'unit' ? 'Unit tests' : run.kind === 'e2e' ? 'E2E tests' : 'Security assessment'}</b><small>{run.command}</small></div></div><span className={`type-label ${run.kind}`}>{run.kind.toUpperCase()}</span><span><Status status={run.status}/></span><span className="time-label">{new Date(run.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="row-arrow" onClick={() => setExpandedRun(expandedRun === run.id ? '' : run.id)} aria-label="Show run output"><ArrowUpRight size={16}/></button></div>{expandedRun === run.id && <div className="run-output"><div className="output-bar"><span>RUN OUTPUT</span>{run.exit_code !== null && <b>Exit code {run.exit_code}</b>}{['queued', 'running'].includes(run.status) && <button disabled={cancellingRunId === run.id} onClick={() => cancelRun(run)}>{cancellingRunId === run.id ? <LoadingIndicator label="Cancelling…" compact/> : 'Cancel run'}</button>}{run.status === 'failed' && <button className="ai-explain" disabled={!!aiBusyRun} onClick={() => explainRun(run)}><Sparkles size={12}/>{aiBusyRun === run.id ? <LoadingIndicator label="Asking Nemotron…" compact/> : 'Explain with AI'}</button>}</div>{run.error && <p className="run-error">{run.error}</p>}{run.status === 'failed' && <FailureDetails run={run}/>}<pre>{run.output || (run.status === 'queued' || run.status === 'running' ? <LoadingIndicator label="Waiting for process output…" compact/> : 'No output was captured.')}</pre>{typeof aiAnswer[run.id] === 'string' && <div className="ai-answer"><b><Sparkles size={13}/> Nemotron analysis</b><p>{aiAnswer[run.id]}</p></div>}</div>}</div>) : <div className="empty-runs"><Activity size={20}/><b>No runs yet</b><span>Start a test suite to see live results and logs here.</span></div>}
             </div>
           </section>
         </> : <div className="welcome-card"><div className="welcome-icon"><FolderGit2 size={24}/></div><h2>Create a project</h2><p>Browse to a local folder or clone a public GitHub repository. The selected project is run locally by AutoTest AI.</p><button className="primary-button" onClick={() => setProjectDialog(true)}><Plus size={15}/> Connect project</button><small>Current support: package.json projects, Swift Packages, and Xcode source analysis.</small></div>}
@@ -671,7 +701,7 @@ function App() {
 
     {aiDialog && <div className="modal-backdrop"><div className="modal"><button type="button" className="modal-close" onClick={() => setAiDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">NEMOTRON · OPENROUTER</div><h2>AI run explanations</h2><p>Nemotron can summarize a failed run in everyday language, point to the likely file, and suggest a safe next step.</p><div className="modal-note">The centrally managed OpenRouter key enables explanations. The response is advisory; it does not edit code or run commands.</div><div className="modal-actions"><button className="secondary-button" onClick={() => { setAiDialog(false); openSettings() }}>AI provider status</button><button className="primary-button" onClick={() => setAiDialog(false)}>Done</button></div></div></div>}
 
-    {notice && <div className="toast"><div className="toast-icon"><Check size={15}/></div><span>{notice}</span><button onClick={() => setNotice('')}>×</button></div>}
+    {notice && <div className={`toast ${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}><div className="toast-icon">{notice.tone === 'success' ? <Check size={15}/> : notice.tone === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</div><span>{notice.message}</span><button aria-label="Dismiss notification" onClick={() => setNotice('')}>×</button></div>}
   </div>
 }
 
@@ -709,7 +739,7 @@ function WorkspaceLogin({ onAuthenticated }: { onAuthenticated: (session: WebSes
   return <main className="workspace-auth-screen"><form className="workspace-auth-card" onSubmit={submit}><div className="brand-mark"><Command size={16}/></div><div className="modal-kicker">AUTOTEST AI WORKSPACE</div><h1>{passwordSetup ? 'Set your password' : authMode === 'signup' ? 'Create your account' : 'Sign in'}</h1><p>{passwordSetup ? 'Choose a password to activate your invited workspace account.' : authMode === 'signup' ? 'Create an account with your email. If email confirmation is enabled, we’ll send you a link before you can sign in.' : 'Sign in to access your team’s projects and test history.'}</p>{!passwordSetup && <><label htmlFor="workspace-email">Email</label><input id="workspace-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)}/></>}<label htmlFor="workspace-password">{passwordSetup || authMode === 'signup' ? 'New password' : 'Password'}</label><div className="workspace-password-field"><input id="workspace-password" type={showPassword ? 'text' : 'password'} autoComplete={passwordSetup || authMode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)}/><button type="button" className="workspace-password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div>{message && <div className="workspace-auth-message">{message}</div>}<button className="primary-button" disabled={busy}>{busy ? <LoadingIndicator label="Please wait…" compact/> : passwordSetup ? 'Set password and continue' : authMode === 'signup' ? 'Create account' : 'Sign in'}</button>{!passwordSetup && <button type="button" className="text-button" onClick={() => { setAuthMode((mode) => mode === 'signup' ? 'signin' : 'signup'); setMessage('') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>}{passwordSetup && <button type="button" className="text-button" onClick={() => { setPasswordSetup(false); setPassword(''); setMessage('') }}>Back to sign in</button>}</form></main>
 }
 
-function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, revokingRunnerId, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: boolean; revokingRunnerId: string; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {
+function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectSelecting, revokingRunnerId, runners, serverUrl, onCreateCode, onAddProject, onRevoke, onClose }: { pairingCode: string; pairingExpiry: string; pairingBusy: boolean; projectSelecting: '' | 'single' | 'split'; revokingRunnerId: string; runners: Runner[]; serverUrl: string; onCreateCode: () => void; onAddProject: (runnerId: string, mode: 'single' | 'split') => void; onRevoke: (id: string) => void; onClose: () => void }) {
   const connected = runners.filter((runner) => !runner.revoked_at)
   const isOnline = (runner: Runner) => Boolean(runner.last_seen_at && Date.now() - Date.parse(runner.last_seen_at) < 30_000)
   return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -730,7 +760,7 @@ function RunnerConnectDialog({ pairingCode, pairingExpiry, pairingBusy, projectS
       </div>}
       <div className="runner-installer-note">Need the desktop app? <a href="https://github.com/AritraBasakCode/AutoTest/releases/latest" target="_blank" rel="noreferrer">Download AutoTest AI for your computer</a>. Install it once, then return here.</div>
       <div className="modal-note">The runner needs Node.js for JavaScript tests. Security scans also need Strix and Docker on the runner device. Native Xcode tests require a Mac with Xcode.</div>
-      <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = isOnline(runner); return <div className="runner-row runner-project-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small><div className="runner-project-actions"><button type="button" className="secondary-button" disabled={!online || projectSelecting} onClick={() => onAddProject(runner.id, 'single')}>{projectSelecting ? <LoadingIndicator label="Opening folder picker…" compact/> : 'Choose one project folder'}</button><button type="button" className="secondary-button" disabled={!online || projectSelecting} onClick={() => onAddProject(runner.id, 'split')}>{projectSelecting ? <LoadingIndicator label="Opening folder picker…" compact/> : 'Choose frontend + backend'}</button></div></div><button type="button" className="secondary-button" disabled={revokingRunnerId === runner.id} onClick={() => onRevoke(runner.id)}>{revokingRunnerId === runner.id ? <LoadingIndicator label="Revoking…" compact/> : "Revoke"}</button></div> }) : <small>No runners paired yet.</small>}</section>
+      <section className="runner-list"><h3>Connected devices</h3>{connected.length ? connected.map((runner) => { const online = isOnline(runner); return <div className="runner-row runner-project-row" key={runner.id}><span className={`runner-online-dot ${online ? 'online' : ''}`}/><div><b>{runner.name}</b><small>{online ? 'Online' : 'Offline'} · {runner.os_name ?? 'OS unknown'} {runner.architecture ?? ''}{runner.strix_available && runner.docker_available ? ' · Security ready' : ''}</small><div className="runner-project-actions"><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'single')}>{projectSelecting === 'single' ? <LoadingIndicator label="Choose one project folder…" compact/> : 'Choose one project folder'}</button><button type="button" className="secondary-button" disabled={!online || Boolean(projectSelecting)} onClick={() => onAddProject(runner.id, 'split')}>{projectSelecting === 'split' ? <LoadingIndicator label="Choose frontend + backend…" compact/> : 'Choose frontend + backend'}</button></div></div><button type="button" className="secondary-button" disabled={revokingRunnerId === runner.id} onClick={() => onRevoke(runner.id)}>{revokingRunnerId === runner.id ? <LoadingIndicator label="Revoking…" compact/> : "Revoke"}</button></div> }) : <small>No runners paired yet.</small>}</section>
       <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Close</button></div>
     </div>
   </div>
@@ -763,51 +793,51 @@ function failureFindings(run: Run): { title: string; location?: string }[] {
   const failedTests = [...text.matchAll(/^\s*●\s+(?!Test suite failed to run)(.+?)\s*$/gm)]
   for (const match of failedTests) {
     const testName = match[1].replace(/\s+›\s+/g, ' › ').trim()
-    if (testName) add(`Failed test: ${testName}`, failedSuite)
+    if (testName) add(`This test did not pass: ${testName}`, failedSuite)
   }
   // Vitest reports a failing test with a `❯` marker. Keep the test name and
   // its file together so users can identify the failing part at a glance.
   if (!failedTests.length) {
     const vitestFailure = text.match(/^\s*❯\s+(.+?\.(?:test|spec)\.[jt]sx?)\s*>\s*(.+?)\s*$/m)
-    if (vitestFailure) add(`Failed test: ${vitestFailure[2].replace(/\s*>\s*/g, ' › ').trim()}`, vitestFailure[1].trim())
+    if (vitestFailure) add(`This test did not pass: ${vitestFailure[2].replace(/\s*>\s*/g, ' › ').trim()}`, vitestFailure[1].trim())
   }
   if (/Test suite failed to run/i.test(text) && failedSuite) {
-    add(`Test suite could not start: ${failedSuite}`, failedSuite)
+    add(`This test file could not start: ${failedSuite}`, failedSuite)
   }
   for (const line of text.split(/\r?\n/)) {
     const ts = line.match(/^\s*(.+?):(\d+):(\d+)\s+-\s+error\s+(TS\d+):\s*(.*)$/)
-    if (ts) add(`The project has a TypeScript issue: ${ts[5]}`, `${ts[1]}:${ts[2]}:${ts[3]}`)
+    if (ts) add(`A code check found an issue: ${ts[5]}`, `${ts[1]}:${ts[2]}:${ts[3]}`)
   }
   const stack = text.match(/^\s*at .+?\(?(.+?\.(?:ts|tsx|js|jsx)):(\d+):(\d+)\)?\s*$/m)
-  if (stack) add('The failure points to this line in your project.', `${stack[1]}:${stack[2]}:${stack[3]}`)
+  if (stack) add('The error points to this line in your project.', `${stack[1]}:${stack[2]}:${stack[3]}`)
   if (/Cannot use import statement outside a module/i.test(text)) {
     const esmFile = text.match(/(?:[A-Za-z]:)?[^\r\n]*?node_modules[\\/][^\r\n:]+:\d+/)?.[0]
     const esmPackage = text.match(/node_modules[\\/](?:@([^\\/]+)[\\/])?([^\\/]+)[\\/]/)
     const packageName = esmPackage ? (esmPackage[1] ? `@${esmPackage[1]}/${esmPackage[2]}` : esmPackage[2]) : 'a dependency'
-    add(`Jest reached an ES module in ${packageName} that its current setup did not transform. Allow that dependency through transformIgnorePatterns so the React Native Babel preset can process it.`, esmFile)
+    add(`Jest could not load ${packageName} with the current test setup. Its configuration may need to prepare this package before tests run.`, esmFile)
   }
   if (/Unexpected token ['\"]?export|Unexpected token ['\"]?import/i.test(text)) {
     const esmFile = text.match(/(?:[A-Za-z]:)?[^\r\n]*?node_modules[\\/][^\r\n:]+:\d+/)?.[0]
     const esmPackage = text.match(/node_modules[\\/](?:@([^\\/]+)[\\/])?([^\\/]+)[\\/]/)
     const packageName = esmPackage ? (esmPackage[1] ? `@${esmPackage[1]}/${esmPackage[2]}` : esmPackage[2]) : 'the dependency shown in the error'
-    add(`Jest is reading the uncompiled ES module from ${packageName}. Add ${packageName} to the existing transformIgnorePatterns allowlist in jest.config.js (for example, add |${packageName} inside the negative lookahead). Keep the other existing entries.`, esmFile)
+    add(`Jest could not load ${packageName} with the current test setup. Its configuration may need to prepare this package before tests run.`, esmFile)
   }
   if (/module factory of `jest\.mock\(\)` is not allowed to reference|Invalid variable access:/i.test(text)) {
     const variable = text.match(/Invalid variable access:\s*([A-Za-z_$][\w$]*)/i)?.[1]
     const generatedPath = text.match(/(?:[A-Za-z]:)?[^\r\n]*?__tests__[\\/][^\r\n:]+\.(?:tsx?|jsx?)/i)?.[0]
-    add(`Jest rejected a mock in the generated test${variable ? ` because it uses “${variable}” from outside the mock` : ''}. Require that dependency inside the jest.mock factory, or move the shared mock into the Jest setup file.`, generatedPath)
+    add(`Jest could not use a mock in this test${variable ? ` because it refers to “${variable}” from outside the mock` : ''}. Move that setup into the mock or the shared test setup file.`, generatedPath)
   }
   if (/react-native-keyboard-controller.*doesn't seem to be linked|doesn't seem to be linked[\s\S]*react-native-keyboard-controller/i.test(text)) {
     const nativePath = text.match(/(?:[A-Za-z]:)?[^\r\n]*?src[\\/]App\.tsx?:\d+:\d+/)?.[0]
-    add('Jest loaded the native keyboard module while importing the app. Mock react-native-keyboard-controller in the Jest setup file; CocoaPods linking is needed for a native iOS build, not for this JavaScript test.', nativePath)
+    add('This test loaded a phone-only keyboard feature that Jest cannot run directly. Add a mock for it in the test setup.', nativePath)
   }
-  if (/Foreign key constraint violated/i.test(text)) add('A test tried to save a record linked to something that is missing. Check the test data and the order records are created.')
+  if (/Foreign key constraint violated/i.test(text)) add('A test tried to save data that refers to a record that does not exist. Check the test data and create related records first.')
   if (/Can't reach database server|ECONNREFUSED/i.test(text)) add('The tests could not connect to the database. Start it and check the database address in the test settings.')
   if (/No tests found|No tests to run/i.test(text)) add('The test runner could not find any tests. Check that the test file is in the right folder and uses a name Jest or Vitest recognizes.')
   if (/Received promise resolved instead of rejected/i.test(text)) add('This test expected the operation to fail, but it succeeded. The expected behavior or the test may need updating.')
   if (/Cannot find module|Module not found/i.test(text)) add('A file or library required by the test could not be found. Check the import path and install the project dependencies.')
   if (/jest is not recognized|command not found.*jest|vitest.*not found/i.test(text)) add('The test runner is not installed in this project yet. Install its dependencies, then run the test again.')
-  if (/Validation Error|Unknown option/i.test(text)) add('The test runner configuration contains an option it does not recognize. Review the Jest or Vitest configuration shown in the output.')
+  if (/Validation Error|Unknown option/i.test(text)) add('The test setup has a setting this test runner does not recognize. Review the test configuration shown in the output.')
   if (/Test Suites:.*failed/i.test(text) && findings.length === 0) add('One or more test groups failed. The first failure in the output below usually has the specific expectation and file location.')
   if (findings.length === 0) add('The test run stopped before it could finish. Expand the output below; the first error message is usually the best place to start.')
   return findings.slice(0, 12)
@@ -816,7 +846,7 @@ function failureFindings(run: Run): { title: string; location?: string }[] {
 function FailureDetails({ run }: { run: Run }) {
   const findings = failureFindings(run)
   if (!findings.length) return null
-  return <div className="failure-details"><b>What needs attention</b><ul>{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>Where: {finding.location}</code>}</li>)}</ul></div>
+  return <div className="failure-details"><b>What went wrong</b><ul>{findings.map((finding, index) => <li key={`${index}-${finding.title}`}><span>{finding.title}</span>{finding.location && <code>Where: {finding.location}</code>}</li>)}</ul></div>
 }
 
 function escapeHtml(value: string): string {

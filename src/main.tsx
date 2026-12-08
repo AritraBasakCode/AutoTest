@@ -6,6 +6,7 @@ import './live.css'
 import './ai.css'
 import './analysis.css'
 import './theme.css'
+import './ux.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

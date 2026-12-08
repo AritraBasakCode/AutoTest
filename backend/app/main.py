@@ -3155,11 +3155,31 @@ async def explain_run(payload: ExplainRequest) -> dict[str, str]:
         method="POST",
     )
 
+    def explanation_text(value: object) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, list):
+            chunks = [explanation_text(item) for item in value]
+            return "\n".join(chunk for chunk in chunks if chunk)
+        if isinstance(value, dict):
+            for key in ("text", "content", "explanation", "summary"):
+                if key in value:
+                    text = explanation_text(value[key])
+                    if text:
+                        return text
+            return "\n".join(explanation_text(item) for item in value.values() if isinstance(item, (str, list, dict))).strip()
+        return ""
+
     def call_openrouter() -> str:
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 data = json.loads(response.read(2_000_000))
-                return str(data["choices"][0]["message"]["content"]).strip()
+                choices = data.get("choices")
+                message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+                content = explanation_text(message.get("content")) if isinstance(message, dict) else ""
+                if not content:
+                    raise HTTPException(502, "Nemotron returned an empty or unsupported explanation. Try explaining this run again.")
+                return content
         except urllib.error.HTTPError as exc:
             detail = exc.read(1600).decode(errors="replace")
             if exc.code == 429:
@@ -3173,7 +3193,7 @@ async def explain_run(payload: ExplainRequest) -> dict[str, str]:
             raise HTTPException(502, message) from exc
         except urllib.error.URLError as exc:
             raise HTTPException(502, "AutoTest could not reach OpenRouter. Check the backend's internet connection and try again.") from exc
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise HTTPException(502, "OpenRouter returned an unreadable explanation response.") from exc
 
     return {"model": OPENROUTER_MODEL, "explanation": await asyncio.to_thread(call_openrouter)}

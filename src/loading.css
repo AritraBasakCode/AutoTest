@@ -1,17 +1,18 @@
 /* From Uiverse.io by bociKond - https://uiverse.io/bociKond/green-mayfly-76
 MIT License, Copyright (c) https://10015.io/
 */
-.autotest-loading { display: inline-flex; align-items: center; justify-content: center; gap: 9px; color: inherit; font: inherit; }
-.autotest-loader-box { display: inline-grid; width: 44.8px; height: 44.8px; flex: 0 0 44.8px; place-items: center; }
-.autotest-loader { width: 44.8px; height: 44.8px; color: #554cb5; position: relative; background: radial-gradient(11.2px,currentColor 94%,#0000); }
-.autotest-loader::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(10.08px at bottom right,#0000 94%,currentColor) top left, radial-gradient(10.08px at bottom left,#0000 94%,currentColor) top right, radial-gradient(10.08px at top right,#0000 94%,currentColor) bottom left, radial-gradient(10.08px at top left,#0000 94%,currentColor) bottom right; background-size: 22.4px 22.4px; background-repeat: no-repeat; animation: autotest-loader-motion 1.5s infinite cubic-bezier(0.3,1,0,1); }
-@keyframes autotest-loader-motion { 33% { inset: -11.2px; transform: rotate(0deg); } 66% { inset: -11.2px; transform: rotate(90deg); } 100% { inset: 0; transform: rotate(90deg); } }
+.autotest-loading { display: inline-flex; align-items: center; justify-content: flex-start; gap: 9px; color: inherit; font: inherit; line-height: 1.4; }
+.autotest-loading > span:last-child { min-width: 0; }
+.autotest-loader-box { display: inline-grid; width: 24px; height: 24px; flex: 0 0 24px; place-items: center; }
+.autotest-loader { --loader-size: 24px; --loader-dot: 6px; --loader-half: 12px; width: var(--loader-size); height: var(--loader-size); color: #554cb5; position: relative; background: radial-gradient(var(--loader-dot),currentColor 94%,#0000); }
+.autotest-loader::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(calc(var(--loader-dot) * .9) at bottom right,#0000 94%,currentColor) top left, radial-gradient(calc(var(--loader-dot) * .9) at bottom left,#0000 94%,currentColor) top right, radial-gradient(calc(var(--loader-dot) * .9) at top right,#0000 94%,currentColor) bottom left, radial-gradient(calc(var(--loader-dot) * .9) at top left,#0000 94%,currentColor) bottom right; background-size: var(--loader-half) var(--loader-half); background-repeat: no-repeat; animation: autotest-loader-motion 1.5s infinite cubic-bezier(0.3,1,0,1); }
+@keyframes autotest-loader-motion { 33% { inset: calc(var(--loader-size) * -.25); transform: rotate(0deg); } 66% { inset: calc(var(--loader-size) * -.25); transform: rotate(90deg); } 100% { inset: 0; transform: rotate(90deg); } }
 .autotest-loading.compact { gap: 6px; white-space: nowrap; }
-.autotest-loading.compact .autotest-loader-box { width: 18px; height: 18px; flex-basis: 18px; }
-.autotest-loading.compact .autotest-loader { transform: scale(.4); }
-.workspace-auth-loading .autotest-loading { flex-direction: column; color: #77777d; font: 12px Inter,sans-serif; }
-.inline-loading { display: flex; justify-content: center; padding: 18px; color: #77777d; font-size: 10px; }
+.autotest-loading.compact .autotest-loader-box { width: 16px; height: 16px; flex-basis: 16px; }
+.autotest-loading.compact .autotest-loader { --loader-size: 16px; --loader-dot: 4px; --loader-half: 8px; }
+.workspace-auth-loading .autotest-loading { flex-direction: column; justify-content: center; color: #77777d; font: 13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+.inline-loading { display: flex; justify-content: center; padding: 20px; color: #77777d; font-size: 13px; }
 .status .autotest-loading { gap: 5px; }
 .status .autotest-loader-box { width: 14px; height: 14px; flex-basis: 14px; }
-.status .autotest-loader { transform: scale(.31); }
-.run-output .autotest-loading { margin: 0 6px; }
+.status .autotest-loader { --loader-size: 14px; --loader-dot: 3.5px; --loader-half: 7px; }
+.run-output .autotest-loading { margin: 0; }
