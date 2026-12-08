@@ -13,6 +13,9 @@
 .breadcrumbs { font-size: 13px; }
 .connection-label { font-size: 12px; }
 .page-heading p, .section-heading p { font-size: 13px; line-height: 1.5; }
+.rename-project-button { margin-left: 9px; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: #77777d; vertical-align: middle; cursor: pointer; }
+.rename-project-button:hover { background: #e9e9ed; color: #4f46a5; }
+.rename-project-modal input { width: 100%; }
 .eyebrow { font-size: 10px; }
 .project-name { font-size: 14px; }
 .branch-pill, .project-path, .runtime-info { font-size: 11px; }

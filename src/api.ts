@@ -140,6 +140,7 @@ export const api = {
   selectRunnerProject: (runnerId: string, mode: 'single' | 'split') => request<{ cancelled: boolean; project?: Project }>(`/runners/${runnerId}/projects/select`, { method: 'POST', body: JSON.stringify({ mode }) }),
   revokeRunner: (id: string) => request<{ status: string }>(`/runners/${id}`, { method: 'DELETE' }),
   projects: () => request<Project[]>('/projects'),
+  renameProject: (id: string, name: string) => request<Project>(`/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   analyzeProject: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analysis`),
   analyzeTestTemplates: (id: string) => request<ProjectAnalysis>(`/projects/${id}/analyze-test-templates`, { method: 'POST' }),
   setupTestScripts: (id: string) => request<{ analysis: ProjectAnalysis; codebases?: Record<string, ProjectAnalysis>; added_scripts: Record<string, string> | Record<string, Record<string, string>>; helper_created: boolean; unit_tests_found: number; e2e_tests_found: number; e2e_setup_required: boolean }>(`/projects/${id}/setup-tests`, { method: 'POST' }),

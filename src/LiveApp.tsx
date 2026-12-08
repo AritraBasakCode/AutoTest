@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react'
 import {
   Activity, ArrowRight, ArrowUpRight, Bug, Check, ChevronDown,
   ChevronRight, CircleHelp, Clock3, Command, FlaskConical,
-  Eye, EyeOff, Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Play, Plus, X,
+  Eye, EyeOff, Folder, FolderGit2, FolderOpen, Gauge, Github, LockKeyhole, MoreHorizontal, Pencil, Play, Plus, X,
   Settings2, Shield, Sparkles, TerminalSquare, Zap,
 } from 'lucide-react'
 import { api, type AIKind, type AIProviderSettings, type GeneratedTest, type Health, type Project, type ProjectAnalysis, type Run, type Runner, type TestTemplate } from './api'
@@ -81,6 +81,9 @@ function App() {
   const [notice, setNoticeState] = useState<Notice | null>(null)
   const setNotice = (message: string, tone: NoticeTone = 'success') => setNoticeState(message ? { message, tone } : null)
   const [projectDialog, setProjectDialog] = useState(false)
+  const [renameDialog, setRenameDialog] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
   const [securityDialog, setSecurityDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState(false)
   const [settingsDialog, setSettingsDialog] = useState(false)
@@ -338,6 +341,19 @@ function App() {
       setNotice(`Removed ${project.name} from the workspace`, 'success')
     } catch (error) { setNotice((error as Error).message, 'error') }
     finally { setBusy(false) }
+  }
+
+  const renameProject = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!project || !renameDraft.trim()) return
+    setRenameBusy(true)
+    try {
+      const renamed = await api.renameProject(project.id, renameDraft.trim())
+      setProjects((current) => current.map((item) => item.id === renamed.id ? renamed : item))
+      setRenameDialog(false)
+      setNotice(`Project renamed to ${renamed.name}.`, 'success')
+    } catch (error) { setNotice((error as Error).message, 'error') }
+    finally { setRenameBusy(false) }
   }
 
   const startRun = async (kind: Run['kind'], confirmSecurityScope = false) => {
@@ -648,7 +664,7 @@ function App() {
     <main className="main-content">
       <header className="topbar"><div className="breadcrumbs"><span>Projects</span><ChevronRight size={14}/><b>{project?.name ?? 'Connect a project'}</b></div><div className="top-actions"><span className={`connection-label ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? 'online' : ''}`}><i/>{remoteRunnerMode ? (projectRunnerOnline ? 'Local runner online' : 'Local runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner offline')}</span><div className="top-divider"/><button className="help-link" onClick={openSettings}><CircleHelp size={16}/> Settings</button></div></header>
       <div className="page-content">
-        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}>{busy ? <LoadingIndicator label="Starting…" compact/> : <><Play size={15} fill="currentColor"/> Run {selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'unit tests'}</>}</button></div>
+        <div className="page-heading"><div><div className="eyebrow"><span className={`live-dot ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/>{project ? (remoteRunnerMode ? (projectRunnerOnline ? 'PROJECT RUNNER ONLINE' : 'PROJECT RUNNER OFFLINE') : 'CONNECTED LOCAL PROJECT') : (remoteRunnerMode ? 'TEAM TEST WORKSPACE' : 'LOCAL TEST WORKSPACE')}</div><h1>{project ? project.name : 'Run your project tests.'}{project && <button type="button" className="rename-project-button" aria-label="Rename project" title="Rename project" onClick={() => { setRenameDraft(project.name); setRenameDialog(true) }}><Pencil size={16}/></button>}</h1><p>{project ? 'Run the discovered test suites and inspect their output.' : 'Connect a JavaScript, React Native, or Swift project folder to get started.'}</p></div><button className="primary-button" disabled={!project || activeRun || busy || !selectedUnitScript || (remoteRunnerMode && !projectRunnerOnline)} onClick={() => startRun('unit')}>{busy ? <LoadingIndicator label="Starting…" compact/> : <><Play size={15} fill="currentColor"/> Run {selectedUnitTestFiles.length ? `${selectedUnitTestFiles.length} selected` : 'unit tests'}</>}</button></div>
 
         {project ? <>
           <div className="project-banner"><div className="project-info"><div className="repo-icon"><TerminalSquare size={21}/></div><div><div className="project-name">{project.name} <span className="branch-pill"><FolderGit2 size={12}/> {project.manager}</span></div><div className="project-path">{project.root} <span className="path-dot">·</span> {project.scripts.length} test scripts discovered</div></div></div><div className="banner-divider"/><div className="runtime-info"><span className={`runtime-light ${(remoteRunnerMode ? projectRunnerOnline : health?.status === 'ok') ? '' : 'offline'}`}/><span>{remoteRunnerMode ? (projectRunnerOnline ? `Runner online · ${projectRunner?.os_name ?? 'device'}` : 'Runner offline') : (health?.status === 'ok' ? 'Local runner ready' : 'Runner starting')}</span><span className="runtime-divider">·</span><span>{aiConfigs.e2e.configured ? 'E2E AI ready' : 'E2E provider needed'}</span></div><button className="banner-action" onClick={() => setProjectDialog(true)}><Plus size={17}/></button></div>
@@ -701,6 +717,7 @@ function App() {
 
     {aiDialog && <div className="modal-backdrop"><div className="modal"><button type="button" className="modal-close" onClick={() => setAiDialog(false)} aria-label="Close"><X size={18}/></button><div className="modal-kicker">NEMOTRON · OPENROUTER</div><h2>AI run explanations</h2><p>Nemotron can summarize a failed run in everyday language, point to the likely file, and suggest a safe next step.</p><div className="modal-note">The centrally managed OpenRouter key enables explanations. The response is advisory; it does not edit code or run commands.</div><div className="modal-actions"><button className="secondary-button" onClick={() => { setAiDialog(false); openSettings() }}>AI provider status</button><button className="primary-button" onClick={() => setAiDialog(false)}>Done</button></div></div></div>}
 
+    {renameDialog && project && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !renameBusy && setRenameDialog(false)}><form className="modal rename-project-modal" onSubmit={renameProject}><button type="button" className="modal-close" onClick={() => setRenameDialog(false)} aria-label="Close" disabled={renameBusy}><X size={18}/></button><div className="modal-kicker">PROJECT NAME</div><h2>Rename project</h2><p>Choose a clear name to help you recognize this project in your workspace.</p><label htmlFor="rename-project-name">Project name</label><input id="rename-project-name" autoFocus maxLength={100} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} placeholder="e.g. Castrova Backend"/><div className="modal-actions"><button type="button" className="secondary-button" disabled={renameBusy} onClick={() => setRenameDialog(false)}>Cancel</button><button className="primary-button" disabled={renameBusy || !renameDraft.trim() || renameDraft.trim() === project.name}>{renameBusy ? <LoadingIndicator label="Saving name…" compact/> : 'Save name'}</button></div></form></div>}
     {notice && <div className={`toast ${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}><div className="toast-icon">{notice.tone === 'success' ? <Check size={15}/> : notice.tone === 'error' ? <X size={15}/> : <CircleHelp size={15}/>}</div><span>{notice.message}</span><button aria-label="Dismiss notification" onClick={() => setNotice('')}>×</button></div>}
   </div>
 }

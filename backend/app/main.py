@@ -1254,6 +1254,10 @@ class ProjectCreate(BaseModel):
     backend_url: str | None = Field(default=None, max_length=2048)
 
 
+class ProjectRename(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
 class GitHubProjectCreate(BaseModel):
     url: str = Field(default="", max_length=500)
     frontend_url: str | None = Field(default=None, max_length=2048)
@@ -2082,7 +2086,13 @@ def register_runner_project(payload: RunnerProjectRequest) -> dict[str, object]:
     frontend_url = validate_runner_url(payload.frontend_url, "frontend")
     backend_url = validate_runner_url(payload.backend_url, "backend")
     with connect_db() as db:
-        existing = db.execute("SELECT id FROM projects WHERE owner_id=? AND runner_id=? AND root=?", (CURRENT_USER.get(), runner_id, root)).fetchone()
+        # A split frontend/backend project can share its primary root with an
+        # already connected single-folder project. Treat the complete folder
+        # selection as its identity so registering the split project never
+        # overwrites that existing project. Re-selecting the same combination
+        # still refreshes its saved analysis and scripts.
+        candidates = db.execute("SELECT id,frontend_root,backend_root FROM projects WHERE owner_id=? AND runner_id=? AND root=?", (CURRENT_USER.get(), runner_id, root)).fetchall()
+        existing = next((candidate for candidate in candidates if candidate["frontend_root"] == payload.frontend_root and candidate["backend_root"] == payload.backend_root), None)
         if existing:
             project_id = existing["id"]
             db.execute("UPDATE projects SET name=?,manager=?,scripts_json=?,frontend_root=?,backend_root=?,frontend_url=?,backend_url=?,analysis_json=? WHERE id=?", (payload.name, payload.manager, json.dumps(payload.scripts), payload.frontend_root, payload.backend_root, frontend_url, backend_url, json.dumps(payload.analysis), project_id))
@@ -2882,6 +2892,20 @@ async def save_generated_test(project_id: str, payload: SaveGeneratedTestRequest
         with connect_db() as db:
             db.execute("INSERT INTO project_template_tests(project_id,owner_id,codebase,template_id,source_file,test_file,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,codebase,template_id) DO UPDATE SET source_file=excluded.source_file,test_file=excluded.test_file,created_at=excluded.created_at", (project_id, CURRENT_USER.get(), codebase, template["id"], (payload.source_file or "").strip(), payload.file_path, now()))
     return {"file_path": payload.file_path, "status": "saved"}
+
+
+@app.patch("/api/projects/{project_id}")
+def rename_project(project_id: str, payload: ProjectRename) -> dict[str, object]:
+    get_project(project_id)
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(422, "Project name cannot be empty.")
+    with connect_db() as db:
+        db.execute("UPDATE projects SET name=? WHERE id=? AND owner_id=?", (name, project_id, CURRENT_USER.get()))
+        row = db.execute("SELECT * FROM projects WHERE id=? AND owner_id=?", (project_id, CURRENT_USER.get())).fetchone()
+    if not row:
+        raise HTTPException(404, "Project not found.")
+    return serialize_project(row)
 
 
 @app.delete("/api/projects/{project_id}")
