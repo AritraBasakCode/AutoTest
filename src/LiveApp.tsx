@@ -68,6 +68,9 @@ function App() {
   const [projectSelecting, setProjectSelecting] = useState<{ runnerId: string; mode: 'single' | 'split' } | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState('')
+  const [projectDropdownOpen, setProjectDropdownOpen] = useState(false)
+  const projectPickerRef = useRef<HTMLDivElement | null>(null)
+  const projectPickerTriggerRef = useRef<HTMLButtonElement | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const [analysis, setAnalysis] = useState<ProjectAnalysis | null>(null)
   const [health, setHealth] = useState<Health | null>(null)
@@ -131,6 +134,25 @@ function App() {
   const [e2eCodegenStatus, setE2eCodegenStatus] = useState('')
   const [expandedRun, setExpandedRun] = useState('')
   const [reportBusy, setReportBusy] = useState(false)
+
+  useEffect(() => {
+    if (!projectDropdownOpen) return
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !projectPickerRef.current?.contains(event.target)) setProjectDropdownOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProjectDropdownOpen(false)
+        projectPickerTriggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [projectDropdownOpen])
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -658,7 +680,23 @@ function App() {
       <div className="brand"><div className="brand-mark"><Command size={19} strokeWidth={2.3} /></div><span>AutoTest<span className="brand-ai"> AI</span></span></div>
       <div className="workspace-select"><div className="workspace-avatar">P</div><span className="workspace-text"><b>Local workspace</b><small>Runs stay on this machine</small></span></div>
       <div className="side-label">PROJECT</div>
-      <div className="project-picker"><FolderGit2 size={15}/><select aria-label="Choose project" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}><option value="">No project connected</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={14}/></div>
+      <div className={`project-picker${projectDropdownOpen ? ' is-open' : ''}`} ref={projectPickerRef}>
+        <FolderGit2 size={16} className="project-picker-icon"/>
+        <button ref={projectPickerTriggerRef} type="button" className="project-picker-trigger" aria-haspopup="menu" aria-expanded={projectDropdownOpen} onClick={() => setProjectDropdownOpen((open) => !open)}>
+          <span>{project?.name ?? 'Choose a project'}</span>
+          <ChevronDown size={15} aria-hidden="true"/>
+        </button>
+        {projectDropdownOpen && <div className="project-picker-menu" role="menu" aria-label="Select a project">
+          <div className="project-picker-menu-heading">YOUR PROJECTS</div>
+          {projects.map((item) => <button key={item.id} type="button" role="menuitemradio" aria-checked={selectedId === item.id} className={`project-picker-option${selectedId === item.id ? ' selected' : ''}`} title={item.root} onClick={() => { setSelectedId(item.id); setProjectDropdownOpen(false) }}>
+            <span className="project-picker-option-icon"><FolderGit2 size={14}/></span>
+            <span className="project-picker-option-copy"><b>{item.name}</b><small>{item.manager} · {item.root}</small></span>
+            {selectedId === item.id && <Check size={15} className="project-picker-check"/>}
+          </button>)}
+          {projects.length === 0 && <p className="project-picker-empty">No projects connected yet.</p>}
+          <div className="project-picker-menu-footer"><button type="button" onClick={() => { setProjectDropdownOpen(false); setProjectDialog(true) }}><Plus size={14}/> Connect a project</button></div>
+        </div>}
+      </div>
       <button className="add-project-side" onClick={() => setProjectDialog(true)}><Plus size={14}/> Connect project</button>
       <div className="side-label nav-label">TESTING</div>
       <nav>{[{ label: 'Overview', icon: Gauge }, { label: 'Test runs', icon: Activity, count: String(runs.length) }, { label: 'AI assistant', icon: Sparkles, badge: 'Nemotron' }].map(({ label, icon: Icon, count, badge }) => <button key={label} className={`nav-item ${activeNav === label ? 'selected' : ''}`} onClick={() => { setActiveNav(label); if (label === 'AI assistant') setAiDialog(true) }}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{count && <em>{count}</em>}{badge && <small>{badge}</small>}</button>)}</nav>
