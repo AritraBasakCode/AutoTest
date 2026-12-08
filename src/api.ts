@@ -87,6 +87,25 @@ export type TestTemplate = { id: string; title: string; description: string; sor
 const configuredApiRoot = import.meta.env.VITE_API_URL?.trim()
 const API_ROOT = configuredApiRoot || (window.autotest ? 'http://127.0.0.1:8765/api' : '/api')
 
+function readableError(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  if (Array.isArray(value)) {
+    const messages = value.map((item) => readableError(item, '')).filter(Boolean)
+    if (messages.length) return messages.join('; ')
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of ['message', 'detail', 'error', 'description']) {
+      if (key in record) {
+        const message = readableError(record[key], '')
+        if (message) return message
+      }
+    }
+    try { return JSON.stringify(value) } catch { /* use fallback */ }
+  }
+  return fallback
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
@@ -101,8 +120,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       : 'Could not reach the AutoTest backend. Check the website API URL and the backend service status, then retry.')
   }
   if (!response.ok) {
-    const data = await response.json().catch(() => null) as { detail?: string } | null
-    throw new Error(data?.detail ?? `Request failed (${response.status})`)
+    const data = await response.json().catch(() => null) as { detail?: unknown; message?: unknown; error?: unknown } | null
+    throw new Error(readableError(data?.detail ?? data?.message ?? data?.error, `Request failed (${response.status})`))
   }
   return response.json() as Promise<T>
 }
