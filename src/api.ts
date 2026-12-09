@@ -17,7 +17,7 @@ export type Project = {
   created_at: string
 }
 
-export type Runner = { id: string; name: string; created_at: string; last_seen_at: string | null; revoked_at: string | null; os_name: string | null; architecture: string | null; strix_available: boolean; docker_available: boolean }
+export type Runner = { id: string; name: string; created_at: string; last_seen_at: string | null; revoked_at: string | null; os_name: string | null; architecture: string | null; strix_available: boolean; docker_available: boolean; gemini_configured: boolean }
 
 export type Run = {
   id: string

@@ -5,12 +5,12 @@
 - The React web client is static and can be hosted on any HTTPS static hosting service.
 - The FastAPI service is the control plane. It validates Supabase Auth access tokens, scopes projects and runs to their owner, stores run metadata, and is the only service that reads the shared Gemini API key.
 - PostgreSQL is hosted in Supabase. The browser never receives the database URL or Supabase service role key.
-- Each developer runs a local runner on the computer that has the project checkout. The runner polls for jobs, runs test commands locally, and returns status and output. Project source and the Gemini key are not sent to the runner service/browser.
+- Each developer runs a local runner on the computer that has the project checkout. The runner polls for jobs, runs test commands locally, and returns status and output. For Strix scans, the runner calls Google Gemini directly using a key saved in that computer's operating-system credential store; the model request does not pass through Render. Project source and this local Gemini key are not sent to the runner service/browser.
 
 ## Supabase and backend secrets
 
 1. Create a Supabase project. In **Project Settings → API**, copy the project URL and publishable key for the browser. Copy the project URL and a publishable key for backend JWT validation too.
-2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, `202612010001_runner_project_picker.sql`, `202612030001_unit_test_templates.sql`, then `202612030002_project_template_tests.sql`. The final two migrations add the built-in unit-test templates and per-project generated-template history.
+2. In **SQL Editor**, run the migrations in order: `202611250001_initial_autotest.sql`, `202611250002_runner_tasks.sql`, `202611300001_selected_unit_test_files.sql`, `202612010001_runner_project_picker.sql`, `202612030001_unit_test_templates.sql`, `202612030002_project_template_tests.sql`, then `202612090001_runner_gemini_key_status.sql`. The final migration records whether each local runner has its own Gemini key configured.
 3. In Supabase Auth, configure allowed site URLs and redirect URLs for the hosted app. Turn off public sign-ups if only invited teammates should join; invite them from the Supabase dashboard.
 4. Deploy `backend.app.main:app` with `uvicorn` on a Python host. Set these secrets/environment values in that host's secret manager:
    - `AUTOTEST_DEPLOYMENT=web`
@@ -40,7 +40,7 @@ docker compose -f docker-compose.hosted.yml up --build -d
 
 The web container serves the built app and reverse-proxies `/api` to FastAPI on the private Compose network. Point your HTTPS domain/reverse proxy at the web container's exposed port. Set `AUTOTEST_FRONTEND_ORIGINS` to the exact public origin, such as `https://autotest.example.com`. Do not commit a production `.env` file.
 
-Gemini handles codebase template analysis, unit-test generation, E2E generation, and security. Nemotron via OpenRouter handles failed-run explanations and small assistant tasks. Never put `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DATABASE_URL`, a Supabase secret key, or a service-role key in any `VITE_` variable. Never distribute these secrets inside a runner package.
+Gemini handles codebase template analysis, unit-test generation, and E2E generation. Hosted Strix runs on the local runner and calls Gemini directly; its key is entered on each computer and stored in the operating-system credential store, never in Render or the runner package. Render still handles login, job queuing, and saved run results. Nemotron via OpenRouter handles failed-run explanations and small assistant tasks. Never put `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DATABASE_URL`, a Supabase secret key, or a service-role key in any `VITE_` variable. Never distribute these secrets inside a runner package.
 
 ## Simplified teammate setup
 
@@ -48,7 +48,8 @@ The teammate should not need to use a terminal for normal setup:
 
 1. The workflow `.github/workflows/build-runner.yml` builds runner binaries and desktop installers on native Windows, macOS, and Linux workers.
 2. Commit and push the changes to GitHub, then push a new `runner-vX.Y.Z` tag. The workflow builds and uploads a GitHub Release containing the Windows setup `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`, and the three runner binaries. Publishing a `runner-v*` release manually also starts the workflow. Wait until the **Build local runner** workflow succeeds and confirm the runner assets are listed on the Release page before pairing. The companion downloads runner binaries from the latest release.
-3. Teammates install the installer for their OS once. They sign in to the web app on the computer that has their project folders and open **Connect project**. AutoTest prepares a one-time pairing request; they click **Open AutoTest AI and connect** and approve it in the desktop app. The app downloads that OS's runner and starts it in the background. No terminal commands or code copying are needed.
+3. Teammates install the installer for their OS once. They sign in to the web app on the computer that has their project folders and open **Connect project**. AutoTest prepares a one-time pairing request; they click **Open AutoTest AI and connect** and approve it in the desktop app. The app downloads that OS's runner and starts it in the background.
+4. For Strix scans, open the AutoTest AI tray menu and choose **Configure Gemini key for security scans**. Enter the user's Gemini key. It is saved only in that computer's operating-system credential store. The web app shows when the runner has detected it; there is no need to put the key in Render or Supabase.
 
 PowerShell example for the next release (the `runner-v0.1.7` tag has already been used; create a new tag):
 
@@ -68,14 +69,15 @@ The browser must be allowed to open the `autotest-ai://` link. If a teammate doe
 
 ## Manual runner fallback
 
-For a runner-only install, download the OS asset from Releases. Pair and start it with:
+For a runner-only install, download the OS asset from Releases. Pair it, set the local Gemini key if Strix will be used, then start it:
 
 ```powershell
 .\autotest-runner-windows.exe connect --server "https://your-api.example" --code "<one-time-code>"
+.\autotest-runner-windows.exe security-key set
 .\autotest-runner-windows.exe run
 ```
 
-Use `./autotest-runner-macos` or `./autotest-runner-linux` instead on those systems (and `chmod +x` if needed). Registering projects is normally done with the website folder picker. If needed, the CLI also supports `add <folder>`, `add --frontend <folder> --backend <folder>`, and `clone <public-github-url>`.
+Use `./autotest-runner-macos` or `./autotest-runner-linux` instead on those systems (and `chmod +x` if needed). The `security-key set` prompt hides the key and stores it using the OS credential manager. Registering projects is normally done with the website folder picker. If needed, the CLI also supports `add <folder>`, `add --frontend <folder> --backend <folder>`, and `clone <public-github-url>`.
 
 Private GitHub repositories are not cloned by the current runner command. Clone them using a separately authenticated Git client, then register the resulting folder with `autotest-runner add`.
 

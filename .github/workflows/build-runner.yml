@@ -52,7 +52,7 @@ jobs:
       - name: Install backend dependencies and packager
         run: python -m pip install -r backend/requirements.txt pyinstaller
       - name: Package runner
-        run: pyinstaller --noconfirm --clean --onefile --name autotest-runner --paths . --collect-all dotenv --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all psycopg --hidden-import backend.app.main --hidden-import psycopg_c --hidden-import psycopg_binary backend/runner_entry.py
+        run: pyinstaller --noconfirm --clean --onefile --name autotest-runner --paths . --collect-all dotenv --collect-all keyring --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all psycopg --hidden-import backend.app.main --hidden-import psycopg_c --hidden-import psycopg_binary backend/runner_entry.py
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

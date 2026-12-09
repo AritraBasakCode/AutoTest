@@ -122,7 +122,6 @@ RUN_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 PROJECT_LOCKS: dict[str, asyncio.Lock] = {}
 CURRENT_USER: contextvars.ContextVar[str | None] = contextvars.ContextVar("autotest_user", default="local")
 CURRENT_RUNNER: contextvars.ContextVar[str | None] = contextvars.ContextVar("autotest_runner", default=None)
-CURRENT_PROXY_TOKEN_HASH: contextvars.ContextVar[str | None] = contextvars.ContextVar("autotest_proxy_token", default=None)
 
 
 def now() -> str:
@@ -162,17 +161,11 @@ def supabase_user_id(access_token: str) -> str:
 async def require_local_app_token(request: Request, call_next):
     user_id = "local"
     runner_id: str | None = None
-    proxy_token_hash: str | None = None
     if request.url.path.startswith("/api/") and request.method != "OPTIONS" and request.url.path not in {"/api/health", "/api/capabilities"}:
         scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
         public_runner_paths = {"/api/runner/connect"}
         if request.url.path in public_runner_paths:
             pass
-        elif request.url.path == "/api/strix/v1/chat/completions" and scheme.lower() == "bearer" and supplied.startswith("atp_"):
-            proxy = await asyncio.to_thread(lookup_strix_proxy_token, supplied)
-            if not proxy:
-                return JSONResponse({"detail": "This security scan model session is invalid or expired."}, status_code=401)
-            user_id, runner_id, proxy_token_hash = proxy["owner_id"], proxy["runner_id"], hashlib.sha256(supplied.encode()).hexdigest()
         elif scheme.lower() == "bearer" and supplied.startswith("atr_"):
             runner = await asyncio.to_thread(lookup_runner_token, supplied)
             if not runner:
@@ -194,11 +187,9 @@ async def require_local_app_token(request: Request, call_next):
             return JSONResponse({"detail": "Web deployment needs Supabase Auth configured."}, status_code=503)
     reset = CURRENT_USER.set(user_id)
     runner_reset = CURRENT_RUNNER.set(runner_id)
-    proxy_reset = CURRENT_PROXY_TOKEN_HASH.set(proxy_token_hash)
     try:
         return await call_next(request)
     finally:
-        CURRENT_PROXY_TOKEN_HASH.reset(proxy_reset)
         CURRENT_RUNNER.reset(runner_reset)
         CURRENT_USER.reset(reset)
 
@@ -211,13 +202,6 @@ def lookup_runner_token(token: str) -> dict[str, str] | None:
             return None
         db.execute("UPDATE runners SET last_seen_at=? WHERE id=?", (now(), row["id"]))
         return {"id": row["id"], "owner_id": row["owner_id"]}
-
-
-def lookup_strix_proxy_token(token: str) -> dict[str, str] | None:
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    with connect_db() as db:
-        row = db.execute("SELECT t.owner_id,t.runner_id,t.run_id FROM strix_proxy_tokens t JOIN runs r ON r.id=t.run_id WHERE t.token_hash=? AND t.expires_at>? AND t.revoked_at IS NULL AND r.status='running'", (token_hash, now())).fetchone()
-        return dict(row) if row else None
 
 
 def docker_ready() -> bool:
@@ -286,10 +270,10 @@ def initialize_db() -> None:
             db.execute("CREATE INDEX IF NOT EXISTS runs_project_started ON runs(project_id, started_at DESC)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_project ON runs(project_id) WHERE status IN ('queued','running')")
             db.execute("CREATE INDEX IF NOT EXISTS projects_owner_created ON projects(owner_id, created_at DESC)")
-            db.execute("CREATE TABLE IF NOT EXISTS runners (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, os_name TEXT, architecture TEXT, strix_available BOOLEAN NOT NULL DEFAULT FALSE, docker_available BOOLEAN NOT NULL DEFAULT FALSE)")
+            db.execute("CREATE TABLE IF NOT EXISTS runners (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, os_name TEXT, architecture TEXT, strix_available BOOLEAN NOT NULL DEFAULT FALSE, docker_available BOOLEAN NOT NULL DEFAULT FALSE, gemini_configured BOOLEAN NOT NULL DEFAULT FALSE)")
+            db.execute("ALTER TABLE runners ADD COLUMN IF NOT EXISTS gemini_configured BOOLEAN NOT NULL DEFAULT FALSE")
             db.execute("CREATE TABLE IF NOT EXISTS runner_pairing_codes (code_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS runner_pairing_expiry ON runner_pairing_codes(expires_at)")
-            db.execute("CREATE TABLE IF NOT EXISTS strix_proxy_tokens (token_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, runner_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runner_tasks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, runner_id TEXT NOT NULL, owner_id TEXT NOT NULL, task_type TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS project_template_tests (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, owner_id TEXT NOT NULL, codebase TEXT NOT NULL, template_id TEXT NOT NULL, source_file TEXT NOT NULL, test_file TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(project_id,codebase,template_id))")
             db.execute("CREATE INDEX IF NOT EXISTS runner_tasks_queue ON runner_tasks(runner_id,status,created_at)")
@@ -317,16 +301,12 @@ def initialize_db() -> None:
             id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL,
             token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
             last_seen_at TEXT, revoked_at TEXT, os_name TEXT, architecture TEXT,
-            strix_available INTEGER NOT NULL DEFAULT 0, docker_available INTEGER NOT NULL DEFAULT 0
+            strix_available INTEGER NOT NULL DEFAULT 0, docker_available INTEGER NOT NULL DEFAULT 0,
+            gemini_configured INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS runner_pairing_codes (
             code_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
             expires_at TEXT NOT NULL, created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS strix_proxy_tokens (
-            token_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, runner_id TEXT NOT NULL,
-            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-            expires_at TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, revoked_at TEXT
         );
         CREATE TABLE IF NOT EXISTS runner_tasks (
             id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
@@ -377,7 +357,7 @@ def initialize_db() -> None:
         if "analysis_json" not in columns:
             db.execute("ALTER TABLE projects ADD COLUMN analysis_json TEXT")
         runner_columns = {row["name"] for row in db.execute("PRAGMA table_info(runners)").fetchall()}
-        for column, declaration in (("os_name", "TEXT"), ("architecture", "TEXT"), ("strix_available", "INTEGER NOT NULL DEFAULT 0"), ("docker_available", "INTEGER NOT NULL DEFAULT 0")):
+        for column, declaration in (("os_name", "TEXT"), ("architecture", "TEXT"), ("strix_available", "INTEGER NOT NULL DEFAULT 0"), ("docker_available", "INTEGER NOT NULL DEFAULT 0"), ("gemini_configured", "INTEGER NOT NULL DEFAULT 0")):
             if column not in runner_columns:
                 db.execute(f"ALTER TABLE runners ADD COLUMN {column} {declaration}")
         run_columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)").fetchall()}
@@ -1339,6 +1319,7 @@ class RunnerHeartbeatRequest(BaseModel):
     architecture: str = Field(min_length=1, max_length=80)
     strix_available: bool = False
     docker_available: bool = False
+    gemini_configured: bool = False
 
 
 class RunnerProjectRequest(BaseModel):
@@ -1983,7 +1964,7 @@ def health() -> dict[str, object]:
 @app.get("/api/capabilities")
 def capabilities() -> dict[str, object]:
     hosted = os.environ.get("AUTOTEST_DEPLOYMENT", "").lower() == "web"
-    return {"supported_projects": ["JavaScript", "TypeScript", "React Native", "Swift Package", "Xcode source analysis"], "security_adapter": "Strix", "security_available": bool(AI_CONFIGS["security"]["api_key"] and shutil.which("strix") and docker_ready()) if not hosted else bool(GEMINI_API_KEY), "security_max_budget_usd": STRIX_MAX_BUDGET_USD, "database": "PostgreSQL" if DATABASE_URL else "SQLite local file", "timeout_seconds": RUN_TIMEOUT_SECONDS}
+    return {"supported_projects": ["JavaScript", "TypeScript", "React Native", "Swift Package", "Xcode source analysis"], "security_adapter": "Strix", "security_available": bool(AI_CONFIGS["security"]["api_key"] and shutil.which("strix") and docker_ready()) if not hosted else True, "security_max_budget_usd": STRIX_MAX_BUDGET_USD, "database": "PostgreSQL" if DATABASE_URL else "SQLite local file", "timeout_seconds": RUN_TIMEOUT_SECONDS}
 
 
 @app.get("/api/test-templates")
@@ -2082,7 +2063,7 @@ def connect_runner(payload: RunnerConnectRequest) -> dict[str, str]:
 @app.get("/api/runners")
 def list_runners() -> list[dict[str, object]]:
     with connect_db() as db:
-        rows = db.execute("SELECT id,name,created_at,last_seen_at,revoked_at,os_name,architecture,strix_available,docker_available FROM runners WHERE owner_id=? ORDER BY created_at DESC", (CURRENT_USER.get(),)).fetchall()
+        rows = db.execute("SELECT id,name,created_at,last_seen_at,revoked_at,os_name,architecture,strix_available,docker_available,gemini_configured FROM runners WHERE owner_id=? ORDER BY created_at DESC", (CURRENT_USER.get(),)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -2092,7 +2073,7 @@ def runner_heartbeat(payload: RunnerHeartbeatRequest) -> dict[str, str]:
     if not runner_id:
         raise HTTPException(401, "This endpoint requires a connected local runner.")
     with connect_db() as db:
-        db.execute("UPDATE runners SET last_seen_at=?,os_name=?,architecture=?,strix_available=?,docker_available=? WHERE id=? AND owner_id=?", (now(),payload.os_name,payload.architecture,payload.strix_available,payload.docker_available,runner_id,CURRENT_USER.get()))
+        db.execute("UPDATE runners SET last_seen_at=?,os_name=?,architecture=?,strix_available=?,docker_available=?,gemini_configured=? WHERE id=? AND owner_id=?", (now(),payload.os_name,payload.architecture,payload.strix_available,payload.docker_available,payload.gemini_configured,runner_id,CURRENT_USER.get()))
     return {"status": "ok"}
 
 
@@ -2151,12 +2132,11 @@ def next_runner_job() -> dict[str, object] | None:
         claimed = db.execute("UPDATE runs SET status='running' WHERE id=? AND status='queued'", (row["id"],))
         if not claimed.rowcount:
             return None
-        proxy_token = None
-        if row["kind"] == "security":
-            proxy_token = "atp_" + secrets.token_urlsafe(32)
-            expires = (datetime.now(timezone.utc) + timedelta(seconds=RUN_TIMEOUT_SECONDS + 900)).isoformat()
-            db.execute("INSERT INTO strix_proxy_tokens(token_hash,owner_id,runner_id,run_id,expires_at) VALUES(?,?,?,?,?)", (hashlib.sha256(proxy_token.encode()).hexdigest(), CURRENT_USER.get(), runner_id, row["id"], expires))
-    return dict(row) | {"job_type": "run", "status": "running", "strix_proxy_token": proxy_token}
+    job = dict(row) | {"job_type": "run", "status": "running"}
+    if row["kind"] == "security":
+        model = AI_CONFIGS["security"]["model"].strip()
+        job["strix_model"] = model if "/" in model else f"gemini/{model}"
+    return job
 
 
 @app.post("/api/runner/tasks/{task_id}/complete")
@@ -3074,8 +3054,13 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
             raise HTTPException(409, "This project's local runner is offline. Start autotest-runner run on the computer that has the project files.")
         if payload.kind == "security" and not payload.confirm_security_scope:
             raise HTTPException(400, "Confirm that this security assessment is limited to this registered local codebase.")
-        if payload.kind == "security" and not GEMINI_API_KEY:
-            raise HTTPException(503, "The workspace administrator has not configured the team Gemini key on the server.")
+        if payload.kind == "security":
+            with connect_db() as db:
+                runner = db.execute("SELECT strix_available,docker_available,gemini_configured FROM runners WHERE id=? AND owner_id=? AND revoked_at IS NULL", (project["runner_id"], CURRENT_USER.get())).fetchone()
+            if not runner or not runner["strix_available"] or not runner["docker_available"]:
+                raise HTTPException(424, "The connected computer needs Strix installed and Docker running before it can start a security scan.")
+            if not runner["gemini_configured"]:
+                raise HTTPException(424, "Set up the Gemini key on the connected computer with `autotest-runner security-key set`, then retry the scan.")
         if payload.kind in ("unit", "e2e") and payload.test_files:
             stored_analysis = json.loads(project["analysis_json"] or "{}")
             analysis_codebase = "frontend" if payload.kind == "e2e" else payload.codebase
@@ -3154,140 +3139,8 @@ async def cancel_run(run_id: str) -> dict[str, str]:
 
 
 @app.post("/api/strix/v1/chat/completions")
-async def strix_gemini_proxy(request: Request) -> dict[str, object]:
-    """OpenAI-compatible, per-scan gateway so local Strix never receives the team Gemini key."""
-    token_hash = CURRENT_PROXY_TOKEN_HASH.get()
-    if not token_hash:
-        raise HTTPException(401, "A short-lived security scan session is required.")
-    if not GEMINI_API_KEY:
-        raise HTTPException(503, "The workspace administrator has not configured the team Gemini key.")
-    try:
-        payload = await request.json()
-    except Exception as exc:
-        raise HTTPException(400, "Invalid model request.") from exc
-    if len(json.dumps(payload, ensure_ascii=False)) > 1_000_000:
-        raise HTTPException(413, "This security scan request is too large. Narrow the scan and retry.")
-    try:
-        max_calls = max(1, min(int(os.environ.get("AUTOTEST_STRIX_PROXY_MAX_CALLS", "100")), 500))
-    except ValueError:
-        max_calls = 100
-    with connect_db() as db:
-        row = db.execute("SELECT request_count FROM strix_proxy_tokens WHERE token_hash=? AND expires_at>? AND revoked_at IS NULL", (token_hash, now())).fetchone()
-        if not row:
-            raise HTTPException(401, "This security scan model session has expired.")
-        if int(row["request_count"]) >= max_calls:
-            raise HTTPException(429, "This scan reached its model request cap. Review findings and start a smaller scan if needed.")
-        db.execute("UPDATE strix_proxy_tokens SET request_count=request_count+1 WHERE token_hash=?", (token_hash,))
-
-    raw_messages = payload.get("messages")
-    if not isinstance(raw_messages, list) or not raw_messages:
-        raise HTTPException(400, "The security model request did not include messages.")
-
-    def text_content(value: object) -> str:
-        if isinstance(value, str):
-            return value
-        if isinstance(value, list):
-            return "\n".join(str(part.get("text", "")) for part in value if isinstance(part, dict) and part.get("type") in {"text", "input_text"})
-        return ""
-
-    system_text: list[str] = []
-    gemini_contents: list[dict[str, object]] = []
-    tool_names: dict[str, str] = {}
-    for message in raw_messages:
-        if not isinstance(message, dict):
-            continue
-        role = str(message.get("role", "user"))
-        content = text_content(message.get("content"))
-        if role in {"system", "developer"}:
-            if content:
-                system_text.append(content)
-            continue
-        gemini_role = "model" if role == "assistant" else "user"
-        parts: list[dict[str, object]] = [{"text": content}] if content else []
-        if role == "assistant" and isinstance(message.get("tool_calls"), list):
-            for call in message["tool_calls"]:
-                if not isinstance(call, dict):
-                    continue
-                function = call.get("function") or {}
-                name = str(function.get("name", "")) if isinstance(function, dict) else ""
-                if not name:
-                    continue
-                call_id = str(call.get("id", name))
-                tool_names[call_id] = name
-                try:
-                    args = json.loads(function.get("arguments", "{}")) if isinstance(function, dict) else {}
-                except (json.JSONDecodeError, TypeError):
-                    args = {}
-                parts.append({"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}})
-        elif role == "tool":
-            tool_name = tool_names.get(str(message.get("tool_call_id", "")), str(message.get("name", "tool")))
-            parts = [{"functionResponse": {"name": tool_name, "response": {"content": content}}}]
-            gemini_role = "user"
-        if parts:
-            gemini_contents.append({"role": gemini_role, "parts": parts})
-
-    gemini_tools = []
-    for tool in payload.get("tools", []) if isinstance(payload.get("tools", []), list) else []:
-        function = tool.get("function") if isinstance(tool, dict) else None
-        if isinstance(function, dict) and function.get("name"):
-            declaration: dict[str, object] = {"name": str(function["name"])}
-            if function.get("description"):
-                declaration["description"] = str(function["description"])
-            if isinstance(function.get("parameters"), dict):
-                declaration["parameters"] = function["parameters"]
-            gemini_tools.append(declaration)
-
-    try:
-        requested_output = int(payload.get("max_tokens", payload.get("max_completion_tokens", 4096)))
-    except (ValueError, TypeError):
-        requested_output = 4096
-    body: dict[str, object] = {
-        "contents": gemini_contents,
-        "generationConfig": {"temperature": min(1.0, max(0.0, float(payload.get("temperature", 0.2) or 0.2))), "maxOutputTokens": max(256, min(requested_output, 8192))},
-    }
-    if system_text:
-        body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_text)}]}
-    if gemini_tools:
-        body["tools"] = [{"functionDeclarations": gemini_tools}]
-        body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
-    gemini_model = AI_CONFIGS["security"]["model"]
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
-    gemini_request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY}, method="POST")
-
-    def call_gemini() -> dict[str, object]:
-        try:
-            with urllib.request.urlopen(gemini_request, timeout=120) as response:
-                return json.loads(response.read(2_000_000))
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"Gemini rejected a security model request (HTTP {exc.code}).") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise RuntimeError("The workspace could not reach Gemini for this security scan.") from exc
-
-    try:
-        result = await asyncio.to_thread(call_gemini)
-    except RuntimeError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    candidates = result.get("candidates") or []
-    if not candidates:
-        raise HTTPException(502, "Gemini returned no response for this security scan.")
-    candidate = candidates[0]
-    parts = (candidate.get("content") or {}).get("parts") or []
-    text_parts = [str(part["text"]) for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)]
-    tool_calls = []
-    for index, part in enumerate(parts):
-        function_call = part.get("functionCall") if isinstance(part, dict) else None
-        if isinstance(function_call, dict) and function_call.get("name"):
-            tool_calls.append({"id": f"call_{uuid.uuid4().hex[:16]}_{index}", "type": "function", "function": {"name": function_call["name"], "arguments": json.dumps(function_call.get("args") or {})}})
-    message: dict[str, object] = {"role": "assistant", "content": "\n".join(text_parts) or None}
-    if tool_calls:
-        message["tool_calls"] = tool_calls
-    usage = result.get("usageMetadata") or {}
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion", "created": int(time.time()),
-        "model": gemini_model,
-        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if tool_calls else "stop"}],
-        "usage": {"prompt_tokens": usage.get("promptTokenCount", 0), "completion_tokens": usage.get("candidatesTokenCount", 0), "total_tokens": usage.get("totalTokenCount", 0)},
-    }
+async def strix_gemini_proxy_removed() -> None:
+    raise HTTPException(410, "The Strix model proxy is retired. Update AutoTest AI on the project computer; security scans now call Gemini directly from the local runner.")
 
 
 @app.post("/api/ai/explain")

@@ -12,6 +12,7 @@ let backendProcess
 let viteProcess
 let runnerProcess
 let tray
+let securityKeyWindow
 let localApiToken
 let companionMode = false
 let pendingDeepLink
@@ -151,9 +152,51 @@ function refreshTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: runnerProcess ? 'Runner connected' : 'Runner is starting or offline', enabled: false },
     ...(profile?.web ? [{ label: 'Open team workspace', click: () => shell.openExternal(profile.web) }] : []),
+    ...(profile?.server ? [{ label: 'Configure Gemini key for security scans…', click: () => showSecurityKeyWindow() }] : []),
     ...(profile?.server ? [{ label: runnerProcess ? 'Pause runner' : 'Resume runner', click: () => { if (runnerProcess) { runnerProcess.kill(); runnerProcess = undefined; refreshTrayMenu() } else runRunner(appPaths(), false) } }] : []),
     { label: 'Quit AutoTest AI', click: () => app.quit() },
   ]))
+}
+
+function showSecurityKeyWindow() {
+  if (securityKeyWindow && !securityKeyWindow.isDestroyed()) {
+    securityKeyWindow.focus()
+    return
+  }
+  securityKeyWindow = new BrowserWindow({
+    width: 500, height: 500, minWidth: 440, minHeight: 440, resizable: false,
+    title: 'Configure Strix Gemini key', backgroundColor: '#f5f5f7',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  })
+  securityKeyWindow.on('closed', () => { securityKeyWindow = undefined })
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Strix Gemini key</title><style>
+    *{box-sizing:border-box}body{margin:0;padding:28px;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#202024;background:#f5f5f7}main{max-width:440px;margin:14px auto;padding:26px;border:1px solid #e3e3e8;border-radius:16px;background:#fff;box-shadow:0 12px 38px #17171d12}h1{margin:0 0 10px;font-size:22px;letter-spacing:-.4px}p{color:#66666f;line-height:1.55}label{display:block;margin:18px 0 7px;font-weight:600}input{width:100%;height:42px;border:1px solid #d6d6dc;border-radius:8px;padding:0 12px;font:14px inherit;outline:none}input:focus{border-color:#7562d7;box-shadow:0 0 0 3px #7562d722}.note{padding:12px;border-radius:9px;background:#f4f2fc;color:#59516f;font-size:12px}.actions{display:flex;justify-content:flex-end;gap:9px;margin-top:20px}button{height:38px;padding:0 14px;border:1px solid #dedee4;border-radius:8px;background:#fff;color:#333;cursor:pointer;font-weight:600}button.primary{background:#1d1d21;border-color:#1d1d21;color:#fff}button:disabled{opacity:.55;cursor:wait}#status{min-height:20px;margin-top:12px;font-size:12px;color:#5b5b64}#status.error{color:#b72f2a}small{color:#85858d}
+  </style></head><body><main><h1>Gemini key for Strix</h1><p>Enter the key this computer should use for security scans.</p><div class="note">The key is saved in this computer’s secure credential store. Strix sends model requests directly to Google; the key and model traffic do not pass through Render.</div><label for="key">Gemini API key</label><input id="key" type="password" autocomplete="new-password" spellcheck="false"><label for="confirm">Confirm key</label><input id="confirm" type="password" autocomplete="new-password" spellcheck="false"><div class="actions"><button id="clear" type="button">Remove saved key</button><button id="save" class="primary" type="button">Save on this computer</button></div><div id="status" role="status" aria-live="polite"></div><small>Each connected computer needs its own key. You can close this window when the status says it is saved.</small></main><script>
+    const key=document.getElementById('key'),confirmKey=document.getElementById('confirm'),status=document.getElementById('status'),save=document.getElementById('save'),clear=document.getElementById('clear');
+    function message(text,error=false){status.textContent=text;status.className=error?'error':''}
+    save.addEventListener('click',async()=>{if(!key.value){message('Enter a Gemini key first.',true);return}if(key.value!==confirmKey.value){message('The keys do not match. Please check and try again.',true);return}save.disabled=true;clear.disabled=true;try{await window.autotest.saveRunnerGeminiKey(key.value);key.value='';confirmKey.value='';message('Saved securely on this computer. The runner will report ready shortly.')}catch(error){message(error.message||'Could not save the key.',true)}finally{save.disabled=false;clear.disabled=false}});
+    clear.addEventListener('click',async()=>{save.disabled=true;clear.disabled=true;try{await window.autotest.clearRunnerGeminiKey();key.value='';confirmKey.value='';message('Saved Gemini key removed from this computer.')}catch(error){message(error.message||'Could not remove the key.',true)}finally{save.disabled=false;clear.disabled=false}});
+  </script></body></html>`
+  securityKeyWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+}
+
+function runRunnerSecurityKeyCommand(operation, key) {
+  const paths = appPaths()
+  try {
+    const profile = JSON.parse(fs.readFileSync(paths.companionFile, 'utf8'))
+    if (profile?.runner_release) paths.runnerFile = runnerFileForRelease(paths, profile.runner_release)
+  } catch {}
+  if (!fs.existsSync(paths.runnerFile)) throw new Error('The local runner is not installed yet. Reconnect this computer to download it.')
+  return new Promise((resolve, reject) => {
+    const args = ['security-key', operation]
+    if (operation === 'set') args.push('--stdin')
+    const child = spawn(paths.runnerFile, args, { cwd: paths.userData, windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })
+    let errorOutput = ''
+    child.stderr.on('data', (chunk) => { errorOutput += chunk.toString().slice(0, 2000) })
+    child.once('error', (error) => reject(new Error(`Could not start the local runner: ${error.message}`)))
+    child.once('close', (code) => code === 0 ? resolve(true) : reject(new Error(errorOutput.trim() || `The local key update failed (exit code ${code}).`)))
+    child.stdin.end(operation === 'set' ? `${key}\n` : '')
+  })
 }
 
 async function latestRunnerRelease() {
@@ -314,6 +357,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('autotest:select-folder', async () => { const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }); return result.canceled ? null : result.filePaths[0] })
   ipcMain.handle('autotest:open-config-folder', () => shell.openPath(paths.userData))
   ipcMain.handle('autotest:api-token', () => localApiToken)
+  ipcMain.handle('autotest:save-runner-gemini-key', async (event, key) => {
+    if (!securityKeyWindow || event.sender !== securityKeyWindow.webContents) throw new Error('This key can only be set from the local runner settings window.')
+    if (typeof key !== 'string' || key.trim().length < 20 || key.length > 512) throw new Error('Enter a valid Gemini API key.')
+    await runRunnerSecurityKeyCommand('set', key.trim())
+    return { status: 'saved' }
+  })
+  ipcMain.handle('autotest:clear-runner-gemini-key', async (event) => {
+    if (!securityKeyWindow || event.sender !== securityKeyWindow.webContents) throw new Error('This key can only be changed from the local runner settings window.')
+    await runRunnerSecurityKeyCommand('clear')
+    return { status: 'cleared' }
+  })
   ipcMain.handle('autotest:save-run-report', async (_event, { html, filename }) => {
     if (typeof html !== 'string' || html.length > 8_000_000) throw new Error('The report content is invalid or too large.')
     const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: filename || 'AutoTest-run-report.pdf', filters: [{ name: 'PDF report', extensions: ['pdf'] }] })

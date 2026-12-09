@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import getpass
 import os
 import platform
 import subprocess
@@ -63,6 +64,41 @@ def save_config(value: dict[str, str]) -> None:
         path.chmod(0o600)
     except OSError:
         pass
+
+
+def gemini_keyring_account(config: dict[str, str]) -> str:
+    return f"runner:{config.get('runner_id', 'unpaired')}"
+
+
+def get_local_gemini_key(config: dict[str, str]) -> str:
+    # Environment variables support managed runner hosts; interactive users
+    # can store the key in their operating system's credential manager.
+    value = os.environ.get("AUTOTEST_STRIX_GEMINI_API_KEY", "").strip()
+    if value:
+        return value
+    try:
+        import keyring
+        return (keyring.get_password("AutoTest AI Strix", gemini_keyring_account(config)) or "").strip()
+    except Exception:
+        return ""
+
+
+def store_local_gemini_key(config: dict[str, str], value: str | None) -> None:
+    try:
+        import keyring
+    except ImportError as exc:
+        raise SystemExit("Secure key storage is unavailable. Update/reinstall the AutoTest runner, or install the keyring package in its Python environment.") from exc
+    try:
+        account = gemini_keyring_account(config)
+        if value:
+            keyring.set_password("AutoTest AI Strix", account, value)
+        else:
+            try:
+                keyring.delete_password("AutoTest AI Strix", account)
+            except keyring.errors.PasswordDeleteError:
+                pass
+    except Exception as exc:
+        raise SystemExit(f"Could not access this computer's secure credential store: {exc}") from exc
 
 
 def api_request(server: str, path: str, token: str | None = None, payload: Any = None) -> Any:
@@ -160,8 +196,13 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
     manager, scripts = core.inspect_project(root)
     project["manager"] = manager
     project["scripts_json"] = json.dumps(scripts)
+    security_api_key = get_local_gemini_key(config) if job["kind"] == "security" else ""
     if job["kind"] == "security":
-        core.AI_CONFIGS["security"]["api_key"] = "server-proxy"
+        if not security_api_key:
+            raise RuntimeError("No Gemini key is configured on this computer. Run autotest-runner security-key set, then retry the scan.")
+        core.AI_CONFIGS["security"]["api_key"] = security_api_key
+        model = str(job.get("strix_model") or core.AI_CONFIGS["security"]["model"])
+        core.AI_CONFIGS["security"]["model"] = model.removeprefix("gemini/")
     selected_test_files = json.loads(job.get("test_files_json") or "[]")
     command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False, test_files=selected_test_files)
     safe_print(f"Running {label}", flush=True)
@@ -171,16 +212,18 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
     if job.get("backend_url"):
         environment.update({"BACKEND_URL": job["backend_url"], "API_URL": job["backend_url"]})
     if job["kind"] == "security":
-        # This proxy credential authorizes the current scan only; the shared
-        # Gemini key remains on the AutoTest server.
-        proxy_token = job.get("strix_proxy_token")
-        if not proxy_token:
-            raise RuntimeError("The workspace did not issue a security-model proxy token.")
+        # Strix runs locally, and its model requests go directly to Google.
+        # The per-runner key is read from this device's OS keychain and never
+        # included in runner job requests to the hosted workspace.
+        strix_model = str(job.get("strix_model") or f"gemini/{core.AI_CONFIGS['security']['model']}")
         environment.update({
-            "STRIX_LLM": f"openai/{os.environ.get('AUTOTEST_STRIX_PROXY_MODEL', 'gemini-team-proxy')}",
-            "LLM_API_KEY": proxy_token,
-            "LLM_API_BASE": config["server"].rstrip("/") + "/api/strix/v1",
+            "STRIX_LLM": strix_model if "/" in strix_model else f"gemini/{strix_model}",
+            "LLM_API_KEY": security_api_key,
+            "GEMINI_API_KEY": security_api_key,
         })
+        for variable in ("LLM_API_BASE", "OPENAI_API_BASE", "OPENAI_BASE_URL", "LITELLM_BASE_URL", "OLLAMA_API_BASE"):
+            environment.pop(variable, None)
+        safe_print("Strix model requests are configured to go directly to Google Gemini; the key remains on this computer.", flush=True)
     package_file = run_root / "package.json"
     if package_file.is_file():
         package = json.loads(package_file.read_text(encoding="utf-8"))
@@ -431,6 +474,9 @@ def main() -> None:
     clone.add_argument("--backend-url")
     run = commands.add_parser("run", help="Wait for and execute workspace test jobs")
     run.add_argument("--once", action="store_true", help="Check for one queued job and exit")
+    security_key = commands.add_parser("security-key", help="Manage this runner's local Gemini key for Strix")
+    security_key.add_argument("operation", choices=("set", "clear", "status"))
+    security_key.add_argument("--stdin", action="store_true", help="Read the key from stdin instead of an interactive prompt")
     args = parser.parse_args()
 
     if args.action == "connect":
@@ -468,6 +514,7 @@ def main() -> None:
                     "architecture": platform.machine(),
                     "strix_available": bool(__import__("shutil").which("strix")),
                     "docker_available": core.docker_ready(),
+                    "gemini_configured": bool(get_local_gemini_key(config)),
                 })
                 job = api_request(config["server"], "/runner/jobs/next", config["token"])
                 if job:
@@ -490,6 +537,25 @@ def main() -> None:
                     raise SystemExit(str(exc)) from exc
                 safe_print(f"Runner connection issue: {exc}", file=sys.stderr, flush=True)
                 time.sleep(8)
+    elif args.action == "security-key":
+        config = load_config()
+        if args.operation == "set":
+            value = (sys.stdin.readline().rstrip("\r\n") if args.stdin else getpass.getpass("Gemini API key (input hidden): ")).strip()
+            if not value:
+                raise SystemExit("No key entered; the existing setting was left unchanged.")
+            if not args.stdin:
+                confirmation = getpass.getpass("Confirm Gemini API key: ").strip()
+                if not hmac.compare_digest(value, confirmation):
+                    raise SystemExit("The keys did not match; the existing setting was left unchanged.")
+            if len(value) > 512:
+                raise SystemExit("The Gemini API key is longer than expected.")
+            store_local_gemini_key(config, value)
+            safe_print("Gemini key saved in this computer's secure credential store. It is not sent to the AutoTest server.")
+        elif args.operation == "clear":
+            store_local_gemini_key(config, None)
+            safe_print("Gemini key removed from this computer's secure credential store.")
+        else:
+            safe_print("Gemini key is configured on this computer." if get_local_gemini_key(config) else "No Gemini key is configured. Run autotest-runner security-key set.")
 
 
 if __name__ == "__main__":
