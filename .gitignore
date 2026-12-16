@@ -1,18 +1,30 @@
+# Dependencies and generated application output
 node_modules/
 dist/
-build/
+build/*
+!build/installer.nsh
 release/
+release-*/
+
+# Python environments and caches
 .venv/
-.venv314/
-.venv-autotest/
-.tmp/
+.venv*/
 __pycache__/
 *.py[cod]
-.env
 .pytest_cache/
+.ruff_cache/
+
+# Local credentials and data. Keep only the blank example in Git.
+.env*
+!.env.example
+.data/
 backend/.data/
-/release/
-/release-security/
-/release-share/
-/release-team/
-/release-updated/
+*.sqlite3
+*.sqlite3-*
+
+# Test artifacts and temporary files
+.tmp/
+coverage/
+playwright-report/
+test-results/
+*.log

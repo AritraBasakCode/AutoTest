@@ -1,0 +1,290 @@
+/* Readability, status messaging, and control alignment refinements. */
+:root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 15px; }
+.app-shell { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.45; }
+.app-shell :where(button, input, select, textarea) { font-family: inherit; }
+.workspace-select { cursor: default; }
+.workspace-text b, .profile b { font-size: 13px; }
+.workspace-text small, .profile small { font-size: 11px; }
+.side-label { font-size: 10px; }
+.nav-item, .project-picker { font-size: 13px; }
+.nav-item em, .nav-item small { font-size: 11px; }
+.usage-title, .usage-title b { font-size: 12px; }
+.usage-title span, .usage-card>small { font-size: 11px; }
+.breadcrumbs { font-size: 13px; }
+.connection-label { font-size: 12px; }
+.page-heading p, .section-heading p { font-size: 13px; line-height: 1.5; }
+.rename-project-button { margin-left: 9px; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: #77777d; vertical-align: middle; cursor: pointer; }
+.rename-project-button:hover { background: #e9e9ed; color: #4f46a5; }
+.rename-project-modal input { width: 100%; }
+.eyebrow { font-size: 10px; }
+.project-name { font-size: 14px; }
+.branch-pill, .project-path, .runtime-info { font-size: 11px; }
+.metric-top { font-size: 12px; }
+.metric-bottom { font-size: 11px; }
+.section-heading h2 { font-size: 16px; }
+.text-button { font-size: 12px; }
+.test-card h3 { font-size: 14px; }
+.test-card { height: auto; min-height: 170px; }
+.test-card p { height: auto; min-height: 38px; font-size: 12px; line-height: 1.45; }
+.test-card-bottom, .test-card-bottom button { font-size: 11px; }
+.suite-tag { font-size: 10px; }
+.table-head { font-size: 10px; }
+.run-title b { font-size: 12px; }
+.run-title small, .type-label, .status, .time-label { font-size: 11px; }
+.footer { font-size: 11px; }
+.primary-button, .secondary-button, .help-link { font-size: 12px; }
+.modal h2 { font-size: 22px; }
+.modal>p { font-size: 14px; line-height: 1.55; }
+.modal label, .modal-note, .runner-installer-note { font-size: 12px; line-height: 1.5; }
+.modal-kicker { font-size: 10px; }
+.modal input, .modal select, .generator-controls input, .generator-controls select, .e2e-flow-input { font-size: 13px; }
+.modal-actions .primary-button, .modal-actions .secondary-button { min-height: 36px; }
+.analysis-title { font-size: 13px; }
+.analysis-title span { font-size: 10px; }
+.analysis-content>p { font-size: 12px; line-height: 1.5; }
+.analysis-detections { gap: 9px 14px; font-size: 11px; line-height: 1.5; }
+.analysis-warning { font-size: 11px; line-height: 1.5; }
+.setup-tests-button { min-height: 36px; padding-inline: 11px; font-size: 12px; }
+.unit-template-picker label, .unit-template-picker small, .unit-helper-files, .unit-helper-files>b { font-size: 11px; line-height: 1.5; }
+.generator-controls label { font-size: 12px; }
+.generator-controls select, .unit-template-picker select { font-size: 12px; }
+.source-file-options button { min-height: 33px; font-size: 11px; }
+.saved-test-confirmation, .e2e-recording-status, .generated-validation { font-size: 12px; line-height: 1.5; }
+.generated-preview-head, .output-bar { font-size: 11px; }
+.failure-details { font-size: 13px; line-height: 1.5; }
+.failure-details>b { display: block; margin-bottom: 5px; font-size: 14px; }
+.failure-details li { margin-top: 5px; }
+.failure-details code { display: block; margin-top: 3px; font-size: 11px; overflow-wrap: anywhere; }
+.run-error { font-size: 13px; line-height: 1.5; }
+.runner-row b, .runner-list h3 { font-size: 13px; }
+.runner-row small, .runner-list>small, .runner-pairing>small, .runner-pairing>span { font-size: 11px; line-height: 1.5; }
+.ai-explain { font-size: 11px; }
+.ai-answer { padding: 12px; }
+.ai-answer>b { font-size: 12px; }
+.ai-answer p { font-size: 13px; line-height: 1.55; }
+.ai-provider-editor h3 { font-size: 14px; }
+.ai-provider-editor label, .managed-key-status, .managed-provider-label { font-size: 12px; }
+.ai-provider-editor small, .managed-key-status small { font-size: 11px; line-height: 1.5; }
+
+.toast { max-width: min(680px, calc(100vw - 32px)); min-height: 50px; gap: 11px; padding: 8px 12px; border: 1px solid transparent; font-size: 13px; line-height: 1.45; }
+.toast>span { min-width: 0; overflow-wrap: anywhere; }
+.toast.success { background: #eaf7ef; border-color: #c6e8d1; color: #245b3c; }
+.toast.error { background: #fff0ef; border-color: #f0c8c5; color: #8e302c; }
+.toast.info { background: #eef4ff; border-color: #cfddf5; color: #304c75; }
+.toast.success .toast-icon { background: #3b9b63; color: #fff; }
+.toast.error .toast-icon { background: #c9433d; color: #fff; }
+.toast.info .toast-icon { background: #547ab6; color: #fff; }
+.toast button { flex: 0 0 auto; color: currentColor; opacity: .7; }
+.toast button:hover { opacity: 1; }
+
+:root[data-theme="dark"] .toast.success { background: #1d3426; border-color: #345b42; color: #b6e2c2; }
+:root[data-theme="dark"] .toast.error { background: #3b2222; border-color: #684040; color: #f0b8b4; }
+:root[data-theme="dark"] .toast.info { background: #202d40; border-color: #394e6d; color: #c1d5f5; }
+:root[data-theme="dark"] .toast.success .toast-icon { background: #368958; }
+:root[data-theme="dark"] .toast.error .toast-icon { background: #bd4741; }
+:root[data-theme="dark"] .toast.info .toast-icon { background: #547ab6; }
+
+@media(max-width:760px) {
+  .app-shell { font-size: 13px; }
+  .page-heading p, .section-heading p, .analysis-content>p { font-size: 12px; }
+  .connection-label { font-size: 0; }
+  .toast { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); }
+}
+
+/* Larger type for everyday use in the desktop workspace. */
+.app-shell { font-size: 15px; }
+.side-label { font-size: 11px; }
+.workspace-text b, .profile b { font-size: 14px; }
+.workspace-text small, .profile small { font-size: 12px; }
+.nav-item, .project-picker-trigger { font-size: 14px; }
+.nav-item em, .nav-item small, .project-picker-option-copy small { font-size: 12px; }
+.breadcrumbs, .connection-label, .page-heading p, .section-heading p { font-size: 14px; }
+.eyebrow, .project-name { font-size: 12px; }
+.project-path, .branch-pill, .runtime-info, .metric-bottom, .test-card-bottom, .test-card-bottom button, .run-title small, .type-label, .status, .time-label { font-size: 12px; }
+.metric-top, .analysis-content>p, .analysis-detections, .analysis-warning, .analysis-content>small { font-size: 13px; }
+.section-heading h2 { font-size: 18px; }
+.test-card h3 { font-size: 16px; }
+.test-card p { font-size: 14px; }
+.test-card-bottom, .footer { line-height: 1.5; }
+.run-title b { font-size: 14px; }
+.run-output pre { font-size: 12px; }
+.output-bar { font-size: 12px; }
+.output-bar b { font-size: 12px; }
+.output-bar button, .ai-explain, .repair-unit-test { font-size: 12px !important; }
+.run-error { font-size: 14px; }
+.run-test-files { margin: 9px 0; padding: 9px 11px; border: 1px solid #e7e7ec; border-radius: 7px; background: #fff; color: #55555d; font-size: 13px; }
+.run-test-files summary { cursor: pointer; font-weight: 600; }
+.run-test-files ul { max-height: 180px; overflow: auto; margin: 7px 0 0; padding-left: 19px; }
+.run-test-files li { margin: 4px 0; }
+.run-test-files code { overflow-wrap: anywhere; font: 12px Consolas,monospace; }
+.run-test-files p { margin: 7px 0 0; color: #77777f; }
+:root[data-theme="dark"] .run-test-files { background: #242428; border-color: #3f3f46; color: #e6e6eb; }
+:root[data-theme="dark"] .run-test-files p { color: #a5a5ad; }
+.run-source-files { border-color: #dce5f4; }
+:root[data-theme="dark"] .run-source-files { border-color: #3d4c66; }
+.run-test-intent li { display: list-item; }
+
+/* Use the available workspace width for run context and result summaries. */
+.main-content .page-content { max-width: 1360px; }
+.page-heading { margin-bottom: 20px; }
+.metrics-grid { margin-bottom: 24px; }
+.runs-section { margin-top: 22px; }
+.run-context-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; align-items:start; }
+.run-context-grid .run-test-files { min-width:0; margin:8px 0; }
+.run-results { min-width:0; margin:10px 0; padding:16px; border:1px solid #e2e2e8; border-radius:12px; background:#fff; color:#34343a; }
+.run-results-failed { border-color:#edcecb; background:#fffafa; }
+.run-results-passed { border-color:#cfe5d6; background:#f8fcf9; }
+.run-results-header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; }
+.run-results-header>b,.run-results-header>div>b { display:block; font-size:16px; line-height:1.35; }
+.run-results-header p { margin:4px 0 0; font-size:14px; line-height:1.5; color:#626269; }
+.run-results-status { flex:0 0 auto; padding:5px 9px; border-radius:999px; font-size:13px; font-weight:650; }
+.run-results-status.success { color:#1f623b; background:#e3f0e6; }
+.run-results-status.attention { color:#963e38; background:#fbeae8; }
+.run-result-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px; }
+.run-result-count { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 13px; border:1px solid #e4e4e9; border-radius:9px; background:#fff; }
+.run-result-count span { font-size:14px; color:#65656d; }
+.run-result-count strong { font-size:22px; line-height:1.15; font-weight:700; color:#34343a; }
+.run-result-count.passed { border-color:#d7e9dc; }
+.run-result-count.passed strong { color:#27804e; }
+.run-result-count.failed { border-color:#f0d9d7; }
+.run-result-count.failed strong { color:#bc4e47; }
+.run-results-autonomous .run-result-counts { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.run-result-count.review { border-color:#e5dcc3; }
+.run-result-count.review strong { color:#9a7434; }
+.run-result-progress { display:flex; height:9px; overflow:hidden; margin-top:12px; border-radius:999px; background:#e9e9ed; }
+.run-result-progress .passed { background:#2f8752; transition:width .2s ease; }
+.run-result-progress .failed { background:#d96a62; transition:width .2s ease; }
+.run-results-note { margin:10px 0 0; color:#676770; font-size:14px; }
+.run-result-panels { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:13px; }
+.run-result-card { min-width:0; padding:13px 14px; border:1px solid #e3e3e8; border-radius:10px; background:#fff; }
+.run-result-card.passed { border-color:#d3e8d9; }
+.run-result-card.failed { border-color:#efd5d3; }
+.run-result-card h3 { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 8px; font-size:15px; line-height:1.4; }
+.run-result-card.passed h3 { color:#276e46; }
+.run-result-card.failed h3 { color:#a0443e; }
+.run-result-card h3 span { min-width:26px; padding:2px 7px; border-radius:999px; background:#eef0f2; color:#424249; text-align:center; font-size:13px; }
+.run-result-card.passed h3 span { background:#e9f5ed; color:#276e46; }
+.run-result-card.failed h3 span { background:#faecea; color:#a0443e; }
+.run-result-card ul { display:grid; gap:6px; max-height:240px; overflow:auto; margin:0; padding-left:20px; color:#414149; font-size:14px; line-height:1.5; }
+.run-result-card li { overflow-wrap:anywhere; padding-left:2px; }
+.run-result-card p { margin:7px 0 0; color:#686871; font-size:14px; line-height:1.5; }
+.run-result-more { margin-top:9px; padding:0; border:0; background:transparent; color:#4c63a9; font-family:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+.run-result-more:hover { text-decoration:underline; }
+.run-android-files { margin-top:12px; }
+.run-results .run-summary-issue { margin-top:12px; }
+.run-suite-outcome { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-top:10px; padding:9px 11px; border:1px solid #efd5d3; border-radius:8px; background:#fff5f4; color:#65616a; font-size:12px; }
+.run-suite-outcome b { color:#424047; }
+.run-suite-outcome .passed { color:#246d40; }
+.run-suite-outcome .failed { color:#a0443e; font-weight:650; }
+.run-results .run-summary-issue { padding:10px 12px; border:1px solid #ead4d2; border-radius:8px; background:#fff8f7; color:#49464d; }
+.run-results .run-summary-issue>span { font-size:13px; font-weight:650; }
+.run-results .run-summary-issue p { margin:5px 0; color:#5e5961; font-size:13px; line-height:1.5; }
+.run-results .run-summary-issue ul { display:grid; gap:4px; margin:6px 0 0; padding-left:19px; }
+.run-results .run-summary-issue li { color:#5e5961; }
+.run-results .run-summary-issue code { color:#55515d; font-size:11px; overflow-wrap:anywhere; }
+:root[data-theme="dark"] .run-results { border-color:#3d3d45; background:#242428; color:#ececf0; }
+:root[data-theme="dark"] .run-results-failed { border-color:#563638; background:#2b1e1f; }
+:root[data-theme="dark"] .run-results-passed { border-color:#345742; background:#1d2b23; }
+:root[data-theme="dark"] .run-results-header p,:root[data-theme="dark"] .run-results-note { color:#b8b8c0; }
+:root[data-theme="dark"] .run-results-status.success { color:#83c392; background:#294333; }
+:root[data-theme="dark"] .run-results-status.attention { color:#f0b5b1; background:#472a2c; }
+:root[data-theme="dark"] .run-result-count,:root[data-theme="dark"] .run-result-card { border-color:#414149; background:#29292e; }
+:root[data-theme="dark"] .run-result-count span,:root[data-theme="dark"] .run-result-count strong,:root[data-theme="dark"] .run-result-card ul { color:#e2e2e8; }
+:root[data-theme="dark"] .run-result-count.passed { border-color:#345742; }
+:root[data-theme="dark"] .run-result-count.passed strong,:root[data-theme="dark"] .run-result-card.passed h3 { color:#83c392; }
+:root[data-theme="dark"] .run-result-count.failed { border-color:#563638; }
+:root[data-theme="dark"] .run-result-count.failed strong,:root[data-theme="dark"] .run-result-card.failed h3 { color:#f0b5b1; }
+:root[data-theme="dark"] .run-result-count.review { border-color:#625334; }
+:root[data-theme="dark"] .run-result-count.review strong { color:#e3c47e; }
+:root[data-theme="dark"] .run-result-card h3 span { background:#3a3a41; color:#ededf0; }
+:root[data-theme="dark"] .run-result-card.passed h3 span { background:#294333; color:#83c392; }
+:root[data-theme="dark"] .run-result-card.failed h3 span { background:#472a2c; color:#f0b5b1; }
+:root[data-theme="dark"] .run-result-card p { color:#b8b8c0; }
+:root[data-theme="dark"] .run-result-more { color:#b9aaff; }
+:root[data-theme="dark"] .run-result-progress { background:#414149; }
+:root[data-theme="dark"] .run-suite-outcome { background:#302325; border-color:#563638; color:#c7c2cb; }
+:root[data-theme="dark"] .run-suite-outcome b { color:#ece9f0; }
+:root[data-theme="dark"] .run-suite-outcome .passed { color:#78bd87; }
+:root[data-theme="dark"] .run-suite-outcome .failed { color:#f0aaa5; }
+:root[data-theme="dark"] .run-results .run-summary-issue { background:#302325; border-color:#563638; color:#e0dce4; }
+:root[data-theme="dark"] .run-results .run-summary-issue p,:root[data-theme="dark"] .run-results .run-summary-issue li { color:#c7c2cb; }
+:root[data-theme="dark"] .run-results .run-summary-issue code { color:#ddd2ef; }
+
+:root[data-theme="dark"] .run-diagnosis { background:#24232b; border-color:#454251; color:#e6e3ed; }
+:root[data-theme="dark"] .run-diagnosis>h3 { color:#e6e0f4; }
+:root[data-theme="dark"] .run-diagnosis-grid article { background:#2a2931; border-color:#41404a; }
+:root[data-theme="dark"] .run-diagnosis-grid article>b { color:#d9d2ea; }
+:root[data-theme="dark"] .run-diagnosis-grid p,:root[data-theme="dark"] .run-diagnosis-grid li { color:#c2bfca; }
+:root[data-theme="dark"] .run-diagnosis-grid code { color:#d2c6ff; }
+:root[data-theme="dark"] .security-run-overview { background:#28241e; border-color:#51412f; color:#ece5da; }
+:root[data-theme="dark"] .security-run-overview.complete { background:#202b22; border-color:#3a5840; }
+:root[data-theme="dark"] .security-run-overview-head b { color:#f0ece4; }
+:root[data-theme="dark"] .security-run-overview-head>div>span { color:#b6afa4; }
+:root[data-theme="dark"] .security-run-overview-grid article { background:#242428; border-color:#3d3d43; }
+:root[data-theme="dark"] .security-run-overview-grid article>b { color:#e0ddd6; }
+:root[data-theme="dark"] .security-run-overview-grid p,:root[data-theme="dark"] .security-run-overview-grid li { color:#c2bfb8; }
+:root[data-theme="dark"] .security-run-badge { background:#443522; color:#e6c48d; }
+:root[data-theme="dark"] .security-run-badge.passed { background:#294333; color:#83c392; }
+
+@media(max-width:760px) {
+  .app-shell { font-size: 14px; }
+  .breadcrumbs, .connection-label, .page-heading p, .section-heading p { font-size: 13px; }
+  .run-test-files { font-size: 12px; }
+}
+
+@media(max-width:1100px) {
+  .run-context-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:820px) {
+  .run-result-panels { grid-template-columns:1fr; }
+  .run-context-grid { grid-template-columns:1fr; gap:0; }
+}
+@media(max-width:520px) {
+  .run-result-counts { grid-template-columns:1fr; gap:7px; }
+  .run-results { padding:13px; }
+  .run-results-header { align-items:flex-start; }
+}
+
+.run-results-passed { border-color:#bed5c3; background:#f1f7f2; }
+.run-results-status.success { color:#1d5b36; background:#deecdf; }
+.run-result-count.passed strong { color:#246d40; }
+.run-result-progress .passed { background:#2b7950; }
+.run-result-card.passed h3 { color:#245f39; }
+.run-result-card.passed h3 span { background:#dfecdf; color:#245f39; }
+.security-run-overview.complete { border-color:#bfd3c2; background:#edf4ee; }
+.security-run-badge.passed { background:#dcebdd; color:#245f39; }
+.security-run-overview-head b { font-size:14px; }
+.security-run-overview-head>div>span { font-size:12px; }
+.security-run-badge { font-size:11px; }
+.security-run-overview-grid { gap:10px; }
+.security-run-overview-grid article { padding:11px; }
+.security-run-overview-grid article>b { font-size:12px; }
+.security-run-overview-grid p,.security-run-overview-grid li { font-size:12px; line-height:1.55; }
+.security-run-usage { display:grid; gap:6px; list-style:none; padding:0!important; }
+.security-run-usage li { display:flex; justify-content:space-between; gap:10px; }
+.security-run-usage li span { color:#777; }
+.security-run-usage li b { color:#245f39; text-align:right; overflow-wrap:anywhere; }
+.security-overview-assessment,.security-overview-tests,.security-overview-usage { grid-column:1/-1; }
+.security-overview-assessment p { max-width:1100px; }
+.security-overview-context { grid-column:span 2; }
+.security-overview-context p+p { margin-top:7px!important; }
+.security-summary-retry { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:10px; padding-top:9px; border-top:1px solid #e1d9cc; color:#776a5a; font-size:11px; }
+.security-summary-retry button { border:1px solid #d9c9ae; border-radius:6px; background:#fff; color:#76572e; padding:6px 9px; font:600 11px Inter,sans-serif; cursor:pointer; }
+.run-diagnosis { padding:15px; }
+.run-diagnosis>h3 { font-size:14px; }
+.run-diagnosis-grid { gap:10px; }
+.run-diagnosis-grid article { padding:11px; }
+.run-diagnosis-grid article>b { font-size:12px; }
+.run-diagnosis-grid p,.run-diagnosis-grid li { font-size:12px; line-height:1.55; }
+:root[data-theme="dark"] .run-results-passed { border-color:#345742; background:#1d2b23; }
+:root[data-theme="dark"] .run-results-status.success { color:#78bd87; background:#294333; }
+:root[data-theme="dark"] .run-result-count.passed strong,:root[data-theme="dark"] .run-result-card.passed h3 { color:#78bd87; }
+:root[data-theme="dark"] .run-result-card.passed h3 span { background:#294333; color:#78bd87; }
+:root[data-theme="dark"] .security-run-overview.complete { background:#202b22; border-color:#3a5840; }
+:root[data-theme="dark"] .security-run-badge.passed { background:#294333; color:#78bd87; }
+:root[data-theme="dark"] .security-run-usage li span { color:#aaa79f; }
+:root[data-theme="dark"] .security-run-usage li b { color:#78bd87; }
+:root[data-theme="dark"] .security-summary-retry { border-color:#51483a; color:#c2b7a7; }
+:root[data-theme="dark"] .security-summary-retry button { background:#302a20; border-color:#5b4a32; color:#e5c58f; }
+:root[data-theme="dark"] .run-result-progress .passed { background:#347e50; }
+@media(max-width:820px){.security-overview-context{grid-column:1/-1}}

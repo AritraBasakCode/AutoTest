@@ -12,6 +12,11 @@ const SESSION_KEY = 'autotest-supabase-session'
 let pendingAuthFlow: 'invite' | 'recovery' | null = null
 
 export const supabaseAuthEnabled = Boolean(SUPABASE_URL && SUPABASE_KEY)
+// A hosted production site must fail closed if its Supabase public configuration is missing.
+// The installed desktop companion keeps its local workspace mode.
+export const supabaseAuthRequired = import.meta.env.PROD && typeof window !== 'undefined' && !window.autotest
+// Desktop uses its own SQLite workspace and does not depend on hosted auth.
+export const workspaceAuthEnabled = supabaseAuthEnabled && !(typeof window !== 'undefined' && Boolean(window.autotest))
 
 function readSession(): WebSession | null {
   try {
@@ -63,17 +68,26 @@ export async function signIn(email: string, password: string): Promise<WebSessio
 }
 
 export async function signUp(email: string, password: string): Promise<WebSession | null> {
-  const session = await authRequest<WebSession>('signup', { email, password })
-  if (session.access_token) saveSession(session)
-  return session.access_token ? session : null
+  const redirectTo = typeof window === 'undefined' ? '' : `?redirect_to=${encodeURIComponent(window.location.origin)}`
+  const session = await authRequest<Partial<WebSession>>(`signup${redirectTo}`, { email, password })
+  if (!session.access_token || !session.refresh_token || !session.user?.id) return null
+  const authenticatedSession = session as WebSession
+  saveSession(authenticatedSession)
+  return authenticatedSession
 }
 
 export async function signOut(): Promise<void> {
   const session = readSession()
-  if (session?.access_token) {
-    await fetch(`${SUPABASE_URL}/auth/v1/logout`, { method: 'POST', headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` } }).catch(() => undefined)
-  }
+  // Clear the browser session first so a slow/unavailable Supabase logout
+  // endpoint cannot leave the user stuck inside the workspace.
   saveSession(null)
+  if (session?.access_token) {
+    void fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` },
+      keepalive: true,
+    }).catch(() => undefined)
+  }
 }
 
 export async function getAccessToken(): Promise<string | null> {
