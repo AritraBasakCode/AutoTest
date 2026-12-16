@@ -1,12 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
-import './styles.css'
-import './live.css'
-import './ai.css'
-import './analysis.css'
-import './theme.css'
-import './ux.css'
 
 class AppCrashBoundary extends React.Component<React.PropsWithChildren, { error: string | null }> {
   state = { error: null }
