@@ -123,28 +123,38 @@ def api_request(server: str, path: str, token: str | None = None, payload: Any =
 
 
 def add_project(path: str | None, name: str | None = None, frontend: str | None = None, backend: str | None = None, frontend_url: str | None = None, backend_url: str | None = None, config_override: dict[str, str] | None = None) -> dict[str, Any]:
-    from backend.app.main import analyze_project, inspect_project
+    from backend.app import main as core
 
     config = config_override or load_config()
+    selected_root = Path(path).expanduser().resolve() if path else None
+    project_name = name or (selected_root.name if selected_root else None)
     frontend_root = Path(frontend).expanduser().resolve() if frontend else None
     backend_root = Path(backend).expanduser().resolve() if backend else None
-    root = Path(path).expanduser().resolve() if path else (frontend_root or backend_root)
+    if selected_root and not frontend_root and not backend_root:
+        inferred = core.infer_project_codebase_roots(selected_root)
+        frontend_root, backend_root = inferred.get("frontend"), inferred.get("backend")
+        root = selected_root if frontend_root or backend_root else inferred.get("single", selected_root)
+    else:
+        root = selected_root or frontend_root or backend_root
     if root is None:
-        raise SystemExit("Provide a project folder, --frontend folder, or --backend folder.")
+        raise SystemExit("Choose a project folder to connect.")
     for codebase_root in (root, frontend_root, backend_root):
         if codebase_root and not codebase_root.is_dir():
             raise SystemExit(f"Project folder does not exist: {codebase_root}")
-    manager, scripts = inspect_project(root)
-    analyses = {key: analyze_project(value) for key, value in (("frontend", frontend_root), ("backend", backend_root)) if value}
-    analysis = analyze_project(root)
+    primary = frontend_root or backend_root or root
+    manager, scripts = core.inspect_project(primary)
+    analyses = {key: core.analyze_project(value) for key, value in (("frontend", frontend_root), ("backend", backend_root)) if value}
+    analysis = core.analyze_project(root)
     if analyses:
         analysis["codebases"] = analyses
         for key in ("source_file_count", "unit_test_file_count", "e2e_test_file_count"):
             analysis[key] = sum(int(item.get(key, 0)) for item in analyses.values())
+        analysis["unit_test_files"] = [f"{key}/{file}" for key, item in analyses.items() for file in item["unit_test_files"]]
+        analysis["e2e_test_files"] = [f"{key}/{file}" for key, item in analyses.items() for file in item["e2e_test_files"]]
         analysis["missing_unit_script"] = any(bool(item.get("missing_unit_script")) for item in analyses.values())
         analysis["missing_e2e_script"] = bool(analyses.get("frontend", {}).get("missing_e2e_script", True))
     payload = {
-        "name": name or root.name,
+        "name": project_name or root.name,
         "root": str(root),
         "manager": manager,
         "scripts": scripts,
@@ -204,9 +214,20 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
         model = str(job.get("strix_model") or core.AI_CONFIGS["security"]["model"])
         core.AI_CONFIGS["security"]["model"] = model.removeprefix("gemini/")
     selected_test_files = json.loads(job.get("test_files_json") or "[]")
-    command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False, test_files=selected_test_files)
+    appium_android = job["kind"] == "e2e" and "Appium Android UI" in str(job.get("command", ""))
+    e2e_mode = "android" if job["kind"] == "e2e" and (appium_android or "Android UI" in str(job.get("command", ""))) else "web"
+    android_runner = "appium" if appium_android else "espresso"
+    command, label, run_root = core.run_command(project, job["kind"], job["kind"] == "security", job.get("codebase", "single"), update_project_record=False, test_files=selected_test_files, e2e_mode=e2e_mode, android_runner=android_runner)
     safe_print(f"Running {label}", flush=True)
     environment = {**os.environ}
+    if e2e_mode == "android":
+        sdk_root = core.android_sdk_root()
+        if sdk_root:
+            environment.update({"ANDROID_HOME": sdk_root, "ANDROID_SDK_ROOT": sdk_root})
+    if appium_android:
+        appium_status = core.ensure_appium_runtime(True)
+        environment.update(core.appium_tools_environment())
+        safe_print(appium_status, flush=True)
     if job.get("frontend_url"):
         environment.update({"FRONTEND_URL": job["frontend_url"], "BASE_URL": job["frontend_url"]})
     if job.get("backend_url"):
@@ -229,7 +250,7 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
         package = json.loads(package_file.read_text(encoding="utf-8"))
         missing = core.missing_project_dependencies(run_root, package)
         if missing:
-            setup = subprocess.run(core.package_install_command(core.detect_manager(run_root)), cwd=str(run_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=environment)
+            setup = subprocess.run(core.package_install_command(core.detect_manager(run_root), run_root), cwd=str(run_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=environment)
             safe_print(setup.stdout or "", end="", flush=True)
             safe_print(setup.stderr or "", end="", flush=True)
             if setup.returncode:
@@ -248,6 +269,7 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
         safe_print(browser.stderr or "", end="", flush=True)
         if browser.returncode:
             raise RuntimeError(f"Playwright browser setup failed with exit code {browser.returncode}.")
+    strix_started_at = time.time() if job["kind"] == "security" else 0.0
     process = subprocess.Popen(command, cwd=str(run_root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, text=True, encoding="utf-8", errors="replace", bufsize=1)
     output_parts: list[str] = []
     last_push = time.monotonic()
@@ -261,6 +283,11 @@ def execute_job(config: dict[str, str], job: dict[str, Any]) -> None:
             last_push = time.monotonic()
     exit_code = process.wait()
     output = "".join(output_parts)[-1_500_000:]
+    if job["kind"] == "security":
+        details = core.strix_report_details(run_root, strix_started_at, output)
+        if details:
+            output = (output + details)[-1_500_000:]
+            safe_print(details, end="", flush=True)
     api_request(config["server"], f"/runner/runs/{job['id']}/complete", config["token"], {
         "status": "passed" if exit_code == 0 else "failed",
         "exit_code": exit_code,
@@ -278,22 +305,12 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
     result: dict[str, Any]
     try:
         if task_type == "select-project":
-            mode = str(payload.get("mode", "single"))
-            if mode == "split":
-                frontend = choose_project_folder("Choose the frontend or app project folder")
-                backend = choose_project_folder("Choose the backend project folder") if frontend else None
-                if not frontend or not backend:
-                    result = {"cancelled": True}
-                else:
-                    project_result = add_project(None, frontend=frontend, backend=backend, config_override=config)
-                    result = {"cancelled": False, "project": project_result}
+            root = choose_project_folder("Choose the project’s top-level folder")
+            if not root:
+                result = {"cancelled": True}
             else:
-                root = choose_project_folder("Choose a project folder")
-                if not root:
-                    result = {"cancelled": True}
-                else:
-                    project_result = add_project(root, config_override=config)
-                    result = {"cancelled": False, "project": project_result}
+                project_result = add_project(root, config_override=config)
+                result = {"cancelled": False, "project": project_result}
         elif task_type == "analyze-project":
             roots = core.project_codebase_roots(project)
             analyses = {name: core.analyze_project(root) for name, root in roots.items()}
@@ -335,12 +352,23 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
             }
         elif task_type == "read-unit-context":
             codebase = str(payload.get("codebase", "single"))
-            root = core.selected_codebase_root(project, codebase)
+            codebase_root = core.selected_codebase_root(project, codebase)
+            root = codebase_root
             relative = str(payload.get("source_file", ""))
             source = core.project_file(root, relative)
             if source.suffix.lower() not in core.SOURCE_EXTENSIONS or core.TEST_FILE_PATTERN.search(source.name) or core.is_unit_test_config_file(source):
                 raise ValueError("Choose an application source file to test. Jest, Babel, Metro, and similar config files are helpers, not unit-test targets.")
             template_id = str(payload.get("template_id", "")) or None
+            codebase_prefix = ""
+            if source.suffix.lower() != ".swift":
+                root = core.package_root_for_unit_source(codebase_root, source)
+                codebase_prefix = root.relative_to(codebase_root).as_posix()
+                codebase_prefix = "" if codebase_prefix == "." else codebase_prefix
+                relative = source.relative_to(root).as_posix()
+                source = core.project_file(root, relative)
+                framework, _ = core.ensure_unit_test_setup(root, source.suffix.lower())
+            else:
+                framework = None
             source_context = core.build_unit_source_context(root, source, template_id)
             source_text = str(source_context["source_text"])
             swift = source.suffix.lower() == ".swift"
@@ -362,7 +390,7 @@ def execute_task(config: dict[str, str], task: dict[str, Any]) -> None:
                         break
             manifest = (root / "Package.swift").read_text(encoding="utf-8", errors="ignore")[:5000] if swift else ""
             occupied = list(analysis["unit_test_files"]) + [item.relative_to(root).as_posix() for item in (tests_dir.rglob("*") if tests_dir.is_dir() else []) if item.is_file()]
-            result = {"codebase": codebase, "source_file": relative, "source_text": source_text, "source_excerpted": source_context["source_excerpted"], "helper_context": source_context["helper_context"], "swift": swift, "package": package, "analysis": analysis, "examples": examples, "configs": configs, "manifest": manifest, "occupied_test_files": occupied}
+            result = {"codebase": codebase, "codebase_prefix": codebase_prefix, "source_file": relative, "source_text": source_text, "source_excerpted": source_context["source_excerpted"], "helper_context": source_context["helper_context"], "swift": swift, "package": package, "framework": framework or core.detected_unit_test_framework(root), "analysis": analysis, "examples": examples, "configs": configs, "manifest": manifest, "occupied_test_files": occupied}
         elif task_type == "read-e2e-context":
             root = core.selected_codebase_root(project, "frontend") if project.get("frontend_root") else Path(project["root"]).resolve()
             package_file = root / "package.json"

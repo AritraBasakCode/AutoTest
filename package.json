@@ -1,22 +1,17 @@
 {
   "name": "autotest-ai",
   "private": true,
-  "version": "0.1.11",
-  "description": "Hosted team testing workspace with cross-platform local runners",
+  "version": "0.1.33",
+  "description": "Windows desktop app for local unit, E2E, autonomous UI, and security testing",
   "author": "AutoTest AI",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview",
     "desktop:dev": "electron .",
     "package:backend": "node electron/package-backend.cjs",
     "desktop:build": "tsc -b && vite build --base=./",
     "desktop:package": "npm run desktop:package:win",
-    "desktop:package:win": "npm run package:backend && npm run desktop:build && electron-builder --win nsis --publish never",
-    "desktop:package:mac": "npm run package:backend && npm run desktop:build && electron-builder --mac dmg zip --publish never",
-    "desktop:package:linux": "npm run package:backend && npm run desktop:build && electron-builder --linux AppImage --publish never"
+    "desktop:package:win": "npm run package:backend && npm run desktop:build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -35,16 +30,34 @@
   "build": {
     "appId": "com.autotestai.desktop",
     "productName": "AutoTest AI",
-    "protocols": [{ "name": "AutoTest AI workspace pairing", "schemes": ["autotest-ai"] }],
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "package.json"],
-    "extraResources": [
-      { "from": "build/backend", "to": "backend" },
-      { "from": ".env.example", "to": ".env.example" }
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
     ],
-    "win": { "target": ["nsis"] },
-    "mac": { "target": ["dmg", "zip"] },
-    "linux": { "target": ["AppImage"], "mimeTypes": ["x-scheme-handler/autotest-ai"] },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "include": "build/installer.nsh" }
+    "extraResources": [
+      {
+        "from": "build/backend",
+        "to": "backend"
+      },
+      {
+        "from": ".env.example",
+        "to": ".env.example"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh"
+    }
   }
 }

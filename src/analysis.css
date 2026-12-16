@@ -7,3 +7,4 @@
 .saved-test-confirmation{margin-top:9px;padding:8px 10px;border:1px solid #cde9d7;border-radius:6px;background:#f0faf3;color:#286943;font-size:9px;line-height:1.45}
 .analysis-actions{display:flex;flex-direction:column;align-items:stretch;gap:6px;flex:0 0 auto;max-width:210px}.analysis-actions .setup-tests-button{justify-content:center;white-space:nowrap;margin-left:0}
 @media(max-width:760px){.analysis-actions{margin-left:40px;max-width:none;flex-direction:row;flex-wrap:wrap}}
+.analysis-progress{display:block;max-width:100%;margin-top:8px;padding:7px 9px;border:1px solid #ded8f2;border-radius:6px;background:#f8f6ff;color:#5b4a91;font-size:11px;line-height:1.45;overflow-wrap:anywhere;white-space:normal}

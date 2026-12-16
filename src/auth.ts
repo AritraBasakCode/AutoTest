@@ -15,6 +15,8 @@ export const supabaseAuthEnabled = Boolean(SUPABASE_URL && SUPABASE_KEY)
 // A hosted production site must fail closed if its Supabase public configuration is missing.
 // The installed desktop companion keeps its local workspace mode.
 export const supabaseAuthRequired = import.meta.env.PROD && typeof window !== 'undefined' && !window.autotest
+// Desktop uses its own SQLite workspace and does not depend on hosted auth.
+export const workspaceAuthEnabled = supabaseAuthEnabled && !(typeof window !== 'undefined' && Boolean(window.autotest))
 
 function readSession(): WebSession | null {
   try {

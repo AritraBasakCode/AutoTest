@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, Notification, shell, Tray, Menu } =
 const { spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const fs = require('node:fs')
+const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 
@@ -11,9 +12,11 @@ const RUNNER_RELEASE_API = 'https://api.github.com/repos/AritraBasakCode/AutoTes
 let backendProcess
 let viteProcess
 let runnerProcess
+let mainWindow
 let tray
 let securityKeyWindow
 let localApiToken
+let localApiPort = 8765
 let companionMode = false
 let pendingDeepLink
 
@@ -61,8 +64,40 @@ function migrateDevelopmentDatabase(paths) {
   }
 }
 
-function runtimeEnvironment(paths) {
-  return { ...process.env, AUTOTEST_DATA_DIR: paths.dataDir, AUTOTEST_DB_PATH: path.join(paths.dataDir, 'autotest.sqlite3'), AUTOTEST_ENV_FILE: paths.configFile, AUTOTEST_HOST: '127.0.0.1', AUTOTEST_PORT: '8765', AUTOTEST_LOCAL_API_TOKEN: localApiToken }
+function runtimeEnvironment(paths, port) {
+  // The desktop app is a self-contained local workspace. Ignore hosted
+  // database/auth settings inherited from the machine so local projects and
+  // test output remain available when Render or Supabase is offline.
+  return {
+    ...process.env,
+    DATABASE_URL: '',
+    SUPABASE_URL: '',
+    SUPABASE_PUBLISHABLE_KEY: '',
+    AUTOTEST_DEPLOYMENT: 'local',
+    AUTOTEST_DATA_DIR: paths.dataDir,
+    AUTOTEST_DB_PATH: path.join(paths.dataDir, 'autotest.sqlite3'),
+    AUTOTEST_ENV_FILE: paths.configFile,
+    AUTOTEST_HOST: '127.0.0.1',
+    AUTOTEST_PORT: String(port),
+    AUTOTEST_LOCAL_API_TOKEN: localApiToken,
+  }
+}
+
+function findAvailableLocalPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.unref()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') {
+        server.close()
+        reject(new Error('Could not reserve a local API port.'))
+        return
+      }
+      server.close((error) => error ? reject(error) : resolve(address.port))
+    })
+  })
 }
 
 function stopLocalServices() {
@@ -73,36 +108,106 @@ function stopLocalServices() {
   for (const window of BrowserWindow.getAllWindows()) window.destroy()
 }
 
-function startBackend(paths) {
-  const env = runtimeEnvironment(paths)
+function startBackend(paths, port) {
+  const env = runtimeEnvironment(paths, port)
+  const logsDir = path.join(paths.userData, 'logs')
+  fs.mkdirSync(logsDir, { recursive: true })
+  const logPath = path.join(logsDir, 'backend.log')
+  let child
   if (app.isPackaged) {
     const executable = path.join(process.resourcesPath, 'backend', process.platform === 'win32' ? 'AutoTestBackend.exe' : 'AutoTestBackend')
-    backendProcess = spawn(executable, [], { cwd: paths.userData, env, windowsHide: true, stdio: 'ignore' })
-    return
+    child = spawn(executable, [], { cwd: paths.userData, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  } else {
+    const pythonCandidates = [process.env.AUTOTEST_PYTHON, path.join(paths.appRoot, '.venv314', 'Scripts', 'python.exe'), path.join(paths.appRoot, '.venv', 'Scripts', 'python.exe')].filter(Boolean)
+    const python = pythonCandidates.find((candidate) => fs.existsSync(candidate)) || 'python'
+    child = spawn(python, ['-m', 'backend.desktop_entry'], { cwd: paths.appRoot, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   }
-  const pythonCandidates = [process.env.AUTOTEST_PYTHON, path.join(paths.appRoot, '.venv314', 'Scripts', 'python.exe'), path.join(paths.appRoot, '.venv', 'Scripts', 'python.exe')].filter(Boolean)
-  const python = pythonCandidates.find((candidate) => fs.existsSync(candidate)) || 'python'
-  backendProcess = spawn(python, ['-m', 'backend.desktop_entry'], { cwd: paths.appRoot, env, windowsHide: true, stdio: 'ignore' })
-  backendProcess.on('error', (error) => dialog.showErrorBox('AutoTest runner failed to start', error.message))
+  const outputLog = fs.createWriteStream(logPath, { flags: 'a' })
+  child.stdout.pipe(outputLog, { end: false })
+  child.stderr.pipe(outputLog, { end: false })
+  backendProcess = child
+  child.on('error', (error) => { child.startupError = error })
+  child.once('close', () => outputLog.end())
+  return child
 }
 
 function startVite(paths) {
   if (app.isPackaged) return
   const viteCli = path.join(paths.appRoot, 'node_modules', 'vite', 'bin', 'vite.js')
-  viteProcess = spawn(process.execPath, [viteCli, '--host', '127.0.0.1', '--port', '5173', '--strictPort'], { cwd: paths.appRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: 'ignore' })
+  const logsDir = path.join(paths.userData, 'logs')
+  fs.mkdirSync(logsDir, { recursive: true })
+  const logPath = path.join(logsDir, 'frontend.log')
+  viteProcess = spawn(process.execPath, [viteCli, '--host', '127.0.0.1', '--port', '5173', '--strictPort'], { cwd: paths.appRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const outputLog = fs.createWriteStream(logPath, { flags: 'a' })
+  viteProcess.stdout.pipe(outputLog, { end: false })
+  viteProcess.stderr.pipe(outputLog, { end: false })
+  viteProcess.on('error', (error) => { viteProcess.startupError = error })
+  viteProcess.once('close', () => outputLog.end())
 }
 
-async function waitForService(url, headers = {}) {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    try { if ((await fetch(url, { headers })).ok) return true } catch {}
+async function waitForService(url, headers = {}, child) {
+  let lastError = 'No response received yet.'
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline) {
+    if (child?.startupError) throw new Error(child.startupError.message)
+    if (child && child.exitCode !== null) throw new Error(`The local service exited with code ${child.exitCode}.`)
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(Math.max(1, Math.min(1500, deadline - Date.now()))) })
+      if (response.ok) return true
+      lastError = `The health check returned HTTP ${response.status}.`
+    } catch (error) { lastError = error.message || String(error) }
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
-  return false
+  throw new Error(`The local service did not become ready at ${url}. ${lastError}`)
+}
+
+async function startLocalWorkspace(paths) {
+  localApiToken = randomBytes(32).toString('hex')
+  localApiPort = await findAvailableLocalPort()
+  const apiProcess = startBackend(paths, localApiPort)
+  startVite(paths)
+  await waitForService(`http://127.0.0.1:${localApiPort}/api/health`, { Authorization: `Bearer ${localApiToken}` }, apiProcess)
+  if (!app.isPackaged) await waitForService('http://127.0.0.1:5173', {}, viteProcess)
+  createWindow(paths)
+}
+
+async function showLocalWorkspace(paths = appPaths()) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    return
+  }
+  if (backendProcess && backendProcess.exitCode === null && !backendProcess.killed && localApiToken) {
+    await waitForService(`http://127.0.0.1:${localApiPort}/api/health`, { Authorization: `Bearer ${localApiToken}` }, backendProcess)
+    createWindow(paths)
+    return
+  }
+  await startLocalWorkspace(paths)
+}
+
+function showStartupError(error) {
+  const logs = path.join(app.getPath('userData'), 'logs')
+  dialog.showErrorBox('AutoTest AI could not start', `${error?.message || String(error)}\n\nStartup logs are saved here:\n${logs}\n\nRestart AutoTest after resolving the reported issue.`)
+  app.quit()
 }
 
 function createWindow(paths) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show()
+    mainWindow.focus()
+    return mainWindow
+  }
   const window = new BrowserWindow({ width: 1440, height: 940, minWidth: 1080, minHeight: 720, title: 'AutoTest AI', backgroundColor: '#f5f5f7', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  mainWindow = window
+  window.on('closed', () => { if (mainWindow === window) mainWindow = undefined })
   window.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' } })
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && !app.isQuitting) showStartupError(new Error(`The app window could not load (${errorCode}: ${errorDescription}). URL: ${validatedURL}`))
+  })
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (!app.isQuitting) showStartupError(new Error(`The app window stopped unexpectedly (${details.reason}).`))
+  })
   if (app.isPackaged) window.loadFile(path.join(paths.appRoot, 'dist', 'index.html'))
   else window.loadURL('http://127.0.0.1:5173')
 }
@@ -151,7 +256,8 @@ function refreshTrayMenu() {
   try { profile = JSON.parse(fs.readFileSync(appPaths().companionFile, 'utf8')) } catch {}
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: runnerProcess ? 'Runner connected' : 'Runner is starting or offline', enabled: false },
-    ...(profile?.web ? [{ label: 'Open team workspace', click: () => shell.openExternal(profile.web) }] : []),
+    { label: 'Open local workspace (this computer)', click: () => { void showLocalWorkspace().catch(showStartupError) } },
+    ...(profile?.web ? [{ label: 'Open hosted team workspace (Render)', click: () => shell.openExternal(profile.web) }] : []),
     ...(profile?.server ? [{ label: 'Configure Gemini key for security scans…', click: () => showSecurityKeyWindow() }] : []),
     ...(profile?.server ? [{ label: runnerProcess ? 'Pause runner' : 'Resume runner', click: () => { if (runnerProcess) { runnerProcess.kill(); runnerProcess = undefined; refreshTrayMenu() } else runRunner(appPaths(), false) } }] : []),
     { label: 'Quit AutoTest AI', click: () => app.quit() },
@@ -320,23 +426,19 @@ async function handlePairingUrl(rawUrl) {
       fs.writeFileSync(paths.companionFile, JSON.stringify(profile, null, 2), { mode: 0o600 })
       configureAutoStart(true)
       runRunner(paths, true)
+      await startLocalWorkspace(paths)
     }
   } catch (error) {
     dialog.showErrorBox('AutoTest could not connect this computer', `${error.message}\n\nReturn to the website, create a new pairing code, and try again.`)
     companionMode = false
-    localApiToken = randomBytes(32).toString('hex')
-    startBackend(paths)
-    startVite(paths)
-    await waitForService('http://127.0.0.1:8765/api/health', { Authorization: `Bearer ${localApiToken}` })
-    if (!app.isPackaged) await waitForService('http://127.0.0.1:5173')
-    createWindow(paths)
+    await startLocalWorkspace(paths)
   }
 }
 
 function openDeepLink(rawUrl) {
   if (!rawUrl) return
   if (!app.isReady()) { pendingDeepLink = rawUrl; return }
-  void handlePairingUrl(rawUrl)
+  void handlePairingUrl(rawUrl).catch(showStartupError)
 }
 
 if (process.defaultApp) {
@@ -346,7 +448,11 @@ if (process.defaultApp) {
 const launchLink = process.argv.find((arg) => arg.startsWith(`${PROTOCOL}://`))
 if (launchLink) pendingDeepLink = launchLink
 
-app.on('second-instance', (_event, commandLine) => openDeepLink(commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`))))
+app.on('second-instance', (_event, commandLine) => {
+  const pairingLink = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`))
+  if (pairingLink) openDeepLink(pairingLink)
+  else void showLocalWorkspace().catch(showStartupError)
+})
 app.on('open-url', (event, url) => { event.preventDefault(); openDeepLink(url) })
 
 app.whenReady().then(async () => {
@@ -355,8 +461,21 @@ app.whenReady().then(async () => {
   ensureUserConfig(paths)
   migrateDevelopmentDatabase(paths)
   ipcMain.handle('autotest:select-folder', async () => { const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }); return result.canceled ? null : result.filePaths[0] })
+  ipcMain.handle('autotest:select-apk', async () => { const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Android APK', extensions: ['apk'] }] }); return result.canceled ? null : result.filePaths[0] })
   ipcMain.handle('autotest:open-config-folder', () => shell.openPath(paths.userData))
   ipcMain.handle('autotest:api-token', () => localApiToken)
+  ipcMain.handle('autotest:api-base-url', () => `http://127.0.0.1:${localApiPort}/api`)
+  ipcMain.handle('autotest:has-team-workspace', () => {
+    try {
+      const profile = JSON.parse(fs.readFileSync(paths.companionFile, 'utf8'))
+      return typeof profile.web === 'string' && /^https:\/\//i.test(profile.web)
+    } catch { return false }
+  })
+  ipcMain.handle('autotest:open-team-workspace', async () => {
+    const profile = JSON.parse(fs.readFileSync(paths.companionFile, 'utf8'))
+    if (typeof profile.web !== 'string' || !/^https:\/\//i.test(profile.web)) throw new Error('No hosted team workspace is configured on this computer.')
+    await shell.openExternal(profile.web)
+  })
   ipcMain.handle('autotest:save-runner-gemini-key', async (event, key) => {
     if (!securityKeyWindow || event.sender !== securityKeyWindow.webContents) throw new Error('This key can only be set from the local runner settings window.')
     if (typeof key !== 'string' || key.trim().length < 20 || key.length > 512) throw new Error('Enter a valid Gemini API key.')
@@ -397,18 +516,14 @@ app.whenReady().then(async () => {
       } catch (error) { notify('AutoTest runner update skipped', error.message) }
     }
     runRunner(paths, false)
+    await startLocalWorkspace(paths)
   } else {
-    localApiToken = randomBytes(32).toString('hex')
-    startBackend(paths)
-    startVite(paths)
-    await waitForService('http://127.0.0.1:8765/api/health', { Authorization: `Bearer ${localApiToken}` })
-    if (!app.isPackaged) await waitForService('http://127.0.0.1:5173')
-    createWindow(paths)
+    await startLocalWorkspace(paths)
   }
-})
+}).catch(showStartupError)
 
 app.on('activate', () => {
-  if (!companionMode && BrowserWindow.getAllWindows().length === 0) createWindow(appPaths())
+  if (BrowserWindow.getAllWindows().length === 0) void showLocalWorkspace().catch(showStartupError)
 })
 
 app.on('before-quit', () => {

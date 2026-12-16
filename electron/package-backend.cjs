@@ -17,7 +17,9 @@ const candidates = [
 const args = [
   '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--name', 'AutoTestBackend',
   '--distpath', 'build/backend', '--workpath', 'build/pyinstaller', '--specpath', 'build/pyinstaller-spec',
-  '--paths', '.', '--collect-all', 'dotenv', 'backend/desktop_entry.py',
+  '--paths', '.', '--collect-all', 'dotenv', '--add-data',
+  `${path.join(root, 'backend', 'app', 'autonomous_ui_agent.cjs')}${path.delimiter}backend/app`,
+  'backend/desktop_entry.py',
 ]
 
 for (const candidate of candidates) {
