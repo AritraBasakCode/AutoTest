@@ -7,6 +7,10 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
+    "web:server": "node scripts/web-server.cjs",
+    "web:dev": "vite",
+    "web:build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
     "desktop:dev": "electron .",
     "package:backend": "node electron/package-backend.cjs",
     "desktop:build": "tsc -b && vite build --base=./",

@@ -1,5 +1,7 @@
 # AutoTest AI
 
+> **Start here: [Smart Check](docs/SMART_CHECK.md).** Choose a web app's code and run one check of its login, sign-up, forms, payments, notifications and screens, with a plain-English report. Runs in any browser (`npm run web:server`), hosted with Docker, or in the desktop app. The sections below describe the original desktop tools, now under **Advanced tools**.
+
 AutoTest AI is a Windows desktop application for organizing and running tests against projects on your computer. It combines a React interface, an Electron desktop shell, a local FastAPI service, and a SQLite database. Project files and test execution stay on the connected computer; the app does not need a hosted AutoTest service to run.
 
 ## Contents

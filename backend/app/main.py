@@ -4550,3 +4550,11 @@ async def summarize_security_report(payload: SecurityReportSummaryRequest) -> di
     with connect_db() as db:
         db.execute("UPDATE runs SET security_summary=? WHERE id=?", (summary, payload.run_id))
     return {"model": str(security_config["model"]), "summary": summary}
+
+
+# Smart Check: one-click checks of common flows (login, sign-up, forms, payments,
+# screens). Self-contained in backend/app/smartcheck; see backend/smartcheck_server.py
+# for the standalone web server.
+from backend.app.smartcheck.router import router as smartcheck_router  # noqa: E402
+
+app.include_router(smartcheck_router)
