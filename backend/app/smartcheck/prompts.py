@@ -82,6 +82,21 @@ CHECKLISTS: dict[str, str] = {
 - An empty list shows a friendly empty state.
 - Marking a notification as read (if supported) updates it.
 - When loading fails, an error message is shown instead of a broken screen.""",
+    "session": """\
+- If the app provides a logout control, using it clears the signed-in state and takes the user to the signed-out screen; a later protected-screen visit must not restore the old session.
+- If the app has protected screens, a signed-out or expired session cannot view protected content and is redirected or shown the app's sign-in/authorization state.
+- If the app refreshes sessions or tokens, a successful refresh keeps the user signed in; a rejected refresh clears the session and requires sign-in.
+- Check only session behaviors supported by the app's actual UI and auth helpers. Do not assume a particular token format, storage mechanism, or route.""",
+    "permissions": """\
+- For each role or permission represented in the supplied source, an authorized user can see and use the corresponding screen or action.
+- A user without the required role or permission cannot open the restricted screen or perform the restricted action; the app redirects, disables/hides the action, or shows its access-denied state.
+- Changing the mocked user/permission state must update access consistently, including when opening a protected route directly.
+- Test only roles, permission rules, and restricted actions present in the source. Do not invent role names or assert that a hidden button alone secures a server operation.""",
+    "persistence": """\
+- After a supported create or edit action succeeds, the saved values remain visible when the user returns to the screen or it is reopened/refreshed through the app's normal data-loading path.
+- Model persistence with the app's own API/storage layer mock and retain the saved value across remounts; do not use a real database or external service.
+- When saving fails, the app shows an error and does not present unsaved data as successfully persisted.
+- Cancel/back actions do not save unfinished edits. Test only data and save flows present in the supplied source.""",
     "screens": """\
 - For EACH screen listed: one [must] test titled "<route> screen opens without crashing".
   Render it with renderWithApp (set navigationState.pathname to its route and navigationState.params for dynamic segments like [id] -> '1').

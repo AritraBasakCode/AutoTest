@@ -1564,6 +1564,12 @@ class RunCreate(BaseModel):
     autonomous_goal: str = Field(default="", max_length=2000)
     autonomous_url: str = Field(default="", max_length=2048)
     autonomous_consent: bool = False
+    autonomous_create_account: bool = False
+    autonomous_contact: str = Field(default="", max_length=254)
+    autonomous_otp: str = Field(default="", max_length=32)
+    autonomous_login_user: str = Field(default="", max_length=254)
+    autonomous_login_password: str = Field(default="", max_length=512)
+    autonomous_submit_forms: bool = False
 
 
 class ExplainRequest(BaseModel):
@@ -2698,7 +2704,7 @@ def launch_local_web_app(root: Path, run_id: str, backend_root: Path | None = No
         raise
 
 
-async def execute_run(run_id: str, project_id: str, command: list[str], root: Path, run_kind: str, target_urls: dict[str, str], ensure_playwright: bool = False, ensure_appium: bool = False, run_environment: dict[str, str] | None = None, autonomous_goal: str | None = None, autonomous_target_url: str | None = None, autonomous_input_checks: bool = False) -> None:
+async def execute_run(run_id: str, project_id: str, command: list[str], root: Path, run_kind: str, target_urls: dict[str, str], ensure_playwright: bool = False, ensure_appium: bool = False, run_environment: dict[str, str] | None = None, autonomous_goal: str | None = None, autonomous_target_url: str | None = None, autonomous_input_checks: bool = False, autonomous_create_account: bool = False, autonomous_contact: str = "", autonomous_otp: str = "", autonomous_login_user: str = "", autonomous_login_password: str = "", autonomous_submit_forms: bool = False) -> None:
     project_lock = PROJECT_LOCKS.setdefault(project_id, asyncio.Lock())
     process: subprocess.Popen[str] | None = None
     reader_task: asyncio.Task[None] | None = None
@@ -2836,18 +2842,21 @@ async def execute_run(run_id: str, project_id: str, command: list[str], root: Pa
                     "AUTOTEST_PROJECT_ROOT": str(root),
                     "AUTOTEST_UI_URL": autonomous_url,
                     "AUTOTEST_UI_GOAL": autonomous_goal,
-                    "AUTOTEST_GEMINI_API_KEY": AI_CONFIGS["e2e"]["api_key"],
-                    "AUTOTEST_GEMINI_MODEL": AI_CONFIGS["e2e"]["model"],
-                    "AUTOTEST_UI_MAX_STEPS": "6",
+                    "AUTOTEST_UI_CREATE_ACCOUNT": "1" if autonomous_create_account else "0",
+                    "AUTOTEST_UI_CONTACT": autonomous_contact,
+                    "AUTOTEST_UI_OTP": autonomous_otp,
                     "AUTOTEST_UI_INPUT_CHECKS": "1" if autonomous_input_checks else "0",
+                    "AUTOTEST_UI_LOGIN_USER": autonomous_login_user,
+                    "AUTOTEST_UI_LOGIN_PASSWORD": autonomous_login_password,
+                    "AUTOTEST_UI_SUBMIT_FORMS": "1" if autonomous_submit_forms else "0",
                 }
                 if autonomous_target_url:
                     run_environment["AUTOTEST_UI_EXTERNAL"] = "1"
                     safe_target = urlsplit(autonomous_url)._replace(query="", fragment="").geturl()
-                    append_output(f"Authorized website target selected: {safe_target}\nGemini is beginning live browser exploration. Requests are limited to that public HTTPS site and its subdomains.\n\n")
+                    append_output(f"Authorized website target selected: {safe_target}\nAutoTest is running offline Playwright checks. Requests are limited to that public HTTPS site and its subdomains.\n\n")
                 else:
                     services = "frontend and registered backend" if len(web_server_processes) > 1 else "frontend"
-                    append_output(f"Web project ({services}) is ready at {autonomous_url}\nGemini is beginning live browser exploration. Only localhost network requests are allowed.\n\n")
+                    append_output(f"Web project ({services}) is ready at {autonomous_url}\nAutoTest is running offline Playwright checks. Only localhost network requests are allowed.\n\n")
                 with connect_db() as db:
                     db.execute("UPDATE runs SET output=? WHERE id=?", (captured_output(), run_id))
             process = await asyncio.to_thread(
@@ -4269,10 +4278,19 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
             raise HTTPException(409, "Live autonomous UI runs require the local Windows desktop app and a local project folder.")
         if project["source_type"] == "targets" or (project["backend_root"] and not project["frontend_root"]):
             raise HTTPException(422, "Connect a local web frontend project to launch and explore its UI.")
-        if not AI_CONFIGS["e2e"]["api_key"]:
-            raise HTTPException(503, "Set up the Gemini E2E provider in App settings before starting a live UI run.")
         if not payload.autonomous_consent:
-            raise HTTPException(400, "Confirm that this project is authorized for testing and that visible page content may be sent to Gemini.")
+            raise HTTPException(400, "Confirm that this project or website is authorized for browser testing.")
+        if payload.autonomous_create_account:
+            contact = payload.autonomous_contact.strip()
+            is_email = bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", contact))
+            digits = re.sub(r"\D", "", contact)
+            is_phone = 7 <= len(digits) <= 15
+            if not (is_email or is_phone):
+                raise HTTPException(422, "Enter a test email address or phone number before enabling account creation.")
+            if len(payload.autonomous_otp.strip()) > 12:
+                raise HTTPException(422, "The test OTP must be 12 characters or fewer.")
+        if payload.autonomous_login_user and not payload.autonomous_login_password:
+            raise HTTPException(422, "Enter the test account password to enable automatic login.")
         if not autonomous_ui_script_path().is_file():
             raise HTTPException(424, "The autonomous UI agent is missing from this installation. Rebuild AutoTest AI.")
     with connect_db() as db:
@@ -4319,10 +4337,10 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
         if not (run_root / "package.json").is_file():
             raise HTTPException(422, "Autonomous UI testing needs a connected JavaScript project folder so AutoTest can provide its local Playwright browser.")
         command = ["node", str(autonomous_ui_script_path())]
-        goal = payload.autonomous_goal.strip() or "Explore the visible navigation and safe form validation behavior."
+        goal = payload.autonomous_goal.strip() or "Check page loads, internal navigation, visible controls, input validation, and account creation when selected."
         target_label = f" · {urlsplit(autonomous_target_url).hostname}" if autonomous_target_url else " · local app"
-        mode_label = "input validation" if payload.autonomous_input_checks else "live exploration"
-        label = f"[AUTONOMOUS UI]{target_label} Gemini {mode_label}"
+        mode_label = "account flow" if payload.autonomous_create_account else "browser checks"
+        label = f"[AUTONOMOUS UI]{target_label} offline {mode_label}"
     else:
         command, label, run_root = run_command(project, payload.kind, payload.confirm_security_scope, payload.codebase, test_files=payload.test_files, e2e_mode=payload.e2e_mode, android_runner=payload.android_runner, android_apk_path=payload.android_apk_path)
     run_test_files = list(payload.test_files)
@@ -4387,7 +4405,7 @@ async def create_run(project_id: str, payload: RunCreate) -> dict[str, object]:
         run_environment = {"STRIX_LLM": strix_model, "LLM_API_KEY": security_config["api_key"], "LLM_API_BASE": security_config["base_url"]}
         if security_config["provider"] == "gemini":
             run_environment["GEMINI_API_KEY"] = security_config["api_key"]
-    RUN_TASKS[run_id] = asyncio.create_task(execute_run(run_id, project_id, command, run_root, payload.kind, target_urls, ensure_playwright, ensure_appium, run_environment, payload.autonomous_goal.strip() or "Explore the visible navigation and safe form validation behavior." if payload.autonomous_ui else None, autonomous_target_url, payload.autonomous_input_checks))
+    RUN_TASKS[run_id] = asyncio.create_task(execute_run(run_id, project_id, command, run_root, payload.kind, target_urls, ensure_playwright, ensure_appium, run_environment, payload.autonomous_goal.strip() or "Discover app pages, test navigation, validate fields, submit safe forms, and test login with supplied credentials." if payload.autonomous_ui else None, autonomous_target_url, payload.autonomous_input_checks, payload.autonomous_create_account, payload.autonomous_contact.strip(), payload.autonomous_otp.strip(), payload.autonomous_login_user.strip(), payload.autonomous_login_password, payload.autonomous_submit_forms))
     return serialize_run(row)
 
 

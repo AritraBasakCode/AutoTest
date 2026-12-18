@@ -46,7 +46,7 @@
 :root[data-theme="dark"] .generated-validation.passed { background: #1b2a20; color: #a9e0b6; }
 :root[data-theme="dark"] .generated-validation.not_run { background: #302718; color: #e4c28e; }
 :root[data-theme="dark"] .autonomous-ui-consent { background: #19191c; border-color: #3b3b42; color: #c0c0c8; }
-:root[data-theme="dark"] .autonomous-ui-generator>input[type="url"] { background: #19191c; border-color: #404047; color: #eeeeF2; }
+:root[data-theme="dark"] .autonomous-ui-generator>input:not([type="checkbox"]):not([type="radio"]) { background: #19191c; border-color: #404047; color: #eeeeF2; }
 :root[data-theme="dark"] .autonomous-ui-option { background:#19191c; border-color:#404047; color:#eeeeF2; }
 :root[data-theme="dark"] .autonomous-ui-option small { color:#b0b0b8; }
 :root[data-theme="dark"] .generated-preview-head,

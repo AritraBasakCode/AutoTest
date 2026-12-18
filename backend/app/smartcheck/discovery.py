@@ -21,6 +21,19 @@ PAYMENT = re.compile(r"razorpay|stripe|paypal|checkout|payment|pay[-_]?now|billi
 # Payment code is recognised by SDK usage, not words: "stripe" alone is often a visual stripe.
 PAYMENT_SDK = re.compile(r"""from\s+['"](@stripe/|stripe|razorpay|react-razorpay|@paypal/|@cashfreepayments/|paytm)|loadStripe\(|new\s+Razorpay\(|checkout\.razorpay\.com|js\.stripe\.com|paypal\.Buttons""", re.I)
 NOTIFICATION_SCREEN = re.compile(r"notification", re.I)
+SESSION_SIGNAL = re.compile(
+    r"\blog[-_ ]?out\b|\bsign[-_ ]?out\b|\blogout\b|\bsignout\b|"
+    r"\bsession\b|\brefresh[-_ ]?token\b|\btokenRefresh\b|"
+    r"\b(auth|authentication)[-_ ]?(guard|middleware|provider)\b|"
+    r"\b(protected|private)[-_ ]?route\b|\brequireAuth\b|\buseSession\b|\bsessionExpired\b", re.I)
+ROLE_PERMISSION_SIGNAL = re.compile(
+    r"\b(role|roles|permission|permissions|authorize|authorization|access control|"
+    r"isAdmin|hasRole|hasPermission|canAccess|canEdit|canDelete|canView|canManage|canCreate|"
+    r"RoleGuard|PermissionGuard)\b", re.I)
+PERSISTENCE_SIGNAL = re.compile(
+    r"\b(localStorage|sessionStorage|indexedDB|useMutation|mutateAsync|mutationFn|"
+    r"save[A-Z]\w*|create[A-Z]\w*|update[A-Z]\w*|handleSubmit|onSubmit|persist)\b|"
+    r"\.(post|put|patch)\s*\(", re.I)
 INPUT_SIGNAL = re.compile(r"<(input|textarea|select)\b|<(Input|TextField|TextArea|Textarea|Select|OtpInput|InputOTP|PhoneInput|TextInput)\b"
                           r"|useForm\(|onSubmit|handleSubmit|type=[\"'](email|password|tel|number)[\"']", re.I)
 TOAST_SIGNAL = re.compile(r"\btoast\b|sonner|useToast|notistack|enqueueSnackbar|Snackbar|showNotification|react-hot-toast", re.I)
@@ -192,13 +205,20 @@ def classify(path_text: str, text: str) -> set[str]:
         kinds.add("payments")
     if NOTIFICATION_SCREEN.search(path_text):
         kinds.add("notifications")
-    if has_inputs and not kinds:
+    if SESSION_SIGNAL.search(path_text) or SESSION_SIGNAL.search(text):
+        kinds.add("session")
+    if ROLE_PERMISSION_SIGNAL.search(path_text) or ROLE_PERMISSION_SIGNAL.search(text):
+        kinds.add("permissions")
+    if PERSISTENCE_SIGNAL.search(text) and not (AUTH_LOGIN.search(path_text) or AUTH_SIGNUP.search(path_text)):
+        kinds.add("persistence")
+    if has_inputs and not kinds.intersection({"login", "signup", "payments", "notifications"}):
         kinds.add("forms")
     return kinds
 
 
 def plan_areas(root: Path, screens: list[Screen]) -> tuple[list[Area], list[str], bool]:
-    buckets: dict[str, list[tuple[int, str]]] = {kind: [] for kind in ("login", "signup", "forms", "payments", "notifications")}
+    kinds = ("login", "signup", "forms", "payments", "notifications", "session", "permissions", "persistence")
+    buckets: dict[str, list[tuple[int, str]]] = {kind: [] for kind in kinds}
     uses_toasts = False
     screen_paths = {screen.path for screen in screens}
     for path in iter_source_files(root):
@@ -207,7 +227,7 @@ def plan_areas(root: Path, screens: list[Screen]) -> tuple[list[Area], list[str]
         uses_toasts = uses_toasts or bool(TOAST_SIGNAL.search(text))
         # Look at screens, plus feature components (forms, wizards, modals) outside the routes folder.
         is_screen = relative in screen_paths
-        looks_like_feature = bool(re.search(r"form|wizard|modal|dialog|checkout|login|signin|signup|register|otp|payment", relative, re.I))
+        looks_like_feature = bool(re.search(r"form|wizard|modal|dialog|checkout|login|signin|signup|register|otp|payment|account|profile|user|admin|auth|logout|signout|session|permission|access|role", relative, re.I))
         if not (is_screen or looks_like_feature):
             continue
         if re.search(r"/(base|ui|primitives|foundations|icons)/", relative):
@@ -216,22 +236,29 @@ def plan_areas(root: Path, screens: list[Screen]) -> tuple[list[Area], list[str]
         for kind in classify(relative, text):
             buckets[kind].append((weight, relative))
 
-    limits = {"login": 2, "signup": 2, "forms": 4, "payments": 2, "notifications": 1}
+    limits = {"login": 2, "signup": 2, "forms": 4, "payments": 2, "notifications": 1,
+              "session": 3, "permissions": 3, "persistence": 4}
     titles = {"login": "Login & sign-in", "signup": "Registration & sign-up", "forms": "Forms & input validation",
-              "payments": "Payments", "notifications": "Notifications"}
+              "payments": "Payments", "notifications": "Notifications", "session": "Logout & session handling",
+              "permissions": "Roles & permissions", "persistence": "Saved data"}
     reasons = {"login": "Sign-in screens found", "signup": "Sign-up / onboarding screens found",
                "forms": "Screens with input fields found", "payments": "Payment code found",
-               "notifications": "Notification screens found"}
+               "notifications": "Notification screens found", "session": "Session handling code found",
+               "permissions": "Role or permission checks found", "persistence": "Data-saving code found"}
     areas: list[Area] = []
     not_found: list[str] = []
     claimed: set[str] = set()
-    for kind in ("login", "signup", "payments", "notifications", "forms"):
-        ranked = [path for _, path in sorted(buckets[kind], key=lambda item: (-item[0], item[1])) if path not in claimed]
+    for kind in ("login", "signup", "payments", "notifications", "forms", "session", "permissions", "persistence"):
+        cross_cutting = kind in {"session", "permissions", "persistence"}
+        ranked = [path for _, path in sorted(buckets[kind], key=lambda item: (-item[0], item[1]))
+                  if cross_cutting or path not in claimed]
         chosen = ranked[: limits[kind]]
         if not chosen:
             not_found.append(titles[kind])
             continue
-        claimed.update(chosen)
+        # Cross-cutting checks may need the same screen as a form or login area.
+        if kind not in {"session", "permissions", "persistence"}:
+            claimed.update(chosen)
         if kind == "forms":
             for index, path in enumerate(chosen, 1):
                 areas.append(Area(f"forms-{index}", kind, f"Form: {Path(path).parent.name if Path(path).stem in ('page', 'index') else Path(path).stem}",
@@ -241,7 +268,8 @@ def plan_areas(root: Path, screens: list[Screen]) -> tuple[list[Area], list[str]
     renderable = [screen.path for screen in screens if screen.client]
     if renderable:
         areas.append(Area("screens", "screens", "Every screen loads", renderable, f"{len(renderable)} screens found"))
-    order = {"login": 0, "signup": 1, "payments": 2, "notifications": 3, "forms": 4, "screens": 5}
+    order = {"login": 0, "signup": 1, "session": 2, "permissions": 3, "persistence": 4,
+             "payments": 5, "notifications": 6, "forms": 7, "screens": 8}
     areas.sort(key=lambda area: (order[area.kind], area.id))
     return areas, not_found, uses_toasts
 

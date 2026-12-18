@@ -19,6 +19,9 @@ const KIND_HINT: Record<string, string> = {
   forms: 'Required fields, formats, special characters per field, saving, errors and confirmation messages.',
   payments: 'Amount shown, pay button, double payments, failed and successful payments.',
   notifications: 'Notification list, empty state, marking as read, load errors.',
+  session: 'Logout, expired sessions, protected screens, and session refresh when present.',
+  permissions: 'Role-based access to screens and actions, including direct access attempts.',
+  persistence: 'Saved changes remain after returning to or reopening the screen; save failures are handled.',
   screens: 'Each screen opens without crashing, even when the server is unreachable.',
 }
 
